@@ -38,7 +38,7 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
         // Re-entry after a clock rollback uses the same frozen policy, not pending edits.
         val active = if (frozen != null && !local.toLocalDate().isAfter(frozen.date) &&
             ScheduleRules.activeSession(frozen.policy.schedule, local) != null) {
-            RestrictionSession(local.toLocalDate(), frozen.policy)
+            RestrictionSession(local.toLocalDate(), frozen.policy, frozen.identity)
         } else null
         return PolicyConfiguration(
             state.policy, active,
@@ -97,9 +97,18 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
             val effectiveFrom = preferences[EFFECTIVE_FROM]?.let(LocalDate::parse) ?: LocalDate.MIN
             val hasSession = preferences.asMap().keys.any { it.name.startsWith("session_") }
             val session = if (hasSession) {
+                val date = LocalDate.parse(requireNotNull(preferences[SESSION_DATE]) { "Missing session date" })
+                val identityVersion = preferences[SESSION_IDENTITY_VERSION]
+                val identity = preferences[SESSION_IDENTITY]
+                require((identityVersion == null) == (identity == null)) { "Incomplete session identity metadata" }
+                if (identityVersion != null && identityVersion != IDENTITY_VERSION) {
+                    throw IOException("Unsupported session identity schema: $identityVersion")
+                }
+                require(identity == null || identity == date.toString()) { "Invalid session identity" }
                 RestrictionSession(
-                    LocalDate.parse(requireNotNull(preferences[SESSION_DATE]) { "Missing session date" }),
+                    date,
                     readPolicy(preferences, SESSION),
+                    identity ?: date.toString(),
                 )
             } else null
             // Duration checkpoints belong to the retired morning-clock policy. Ignore them.
@@ -129,6 +138,8 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
 
     private fun writeSession(preferences: MutablePreferences, session: RestrictionSession) {
         preferences[SESSION_DATE] = session.date.toString()
+        preferences[SESSION_IDENTITY_VERSION] = IDENTITY_VERSION
+        preferences[SESSION_IDENTITY] = session.identity
         writePolicy(preferences, SESSION, session.policy)
     }
 
@@ -149,10 +160,13 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
 
     private companion object {
         const val CURRENT_SCHEMA = 1
+        const val IDENTITY_VERSION = 1
         val SCHEMA = intPreferencesKey("policy_schema")
         val ROOT = PolicyKeys("")
         val SESSION = PolicyKeys("session_")
         val EFFECTIVE_FROM = stringPreferencesKey("policy_effective_from")
         val SESSION_DATE = stringPreferencesKey("session_date")
+        val SESSION_IDENTITY_VERSION = intPreferencesKey("session_identity_version")
+        val SESSION_IDENTITY = stringPreferencesKey("session_identity")
     }
 }
