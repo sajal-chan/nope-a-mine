@@ -310,3 +310,23 @@ Final verification: from android, gradlew.bat :app:testDebugUnitTest :app:assemb
 **Green:** `gradlew.bat :app:testDebugUnitTest --tests com.morningblocker.emergency.EmergencyRepositoryTest` exited 0. The recovery edit now retains a witnessed inactive state or the earliest observed deadline for the same active session and boot, including when another status updates its elapsed sample. A changed saved grant is never overwritten and confirmation is not replayed.
 
 The coordinator-targeted suite also passed all seven real-store tests, covering suspended date rollover, cross-date rollback and reopening both stores, cancellation during policy IO, policy corruption, and failed writes.
+
+## Native emergency enforcement (2026-12-07)
+
+Cases announced before development include waiting and ready states, confirmed access, the exact access deadline, selected packages, clock-bound changes, stale responses, and native foreground expiry.
+
+**Red:** `gradlew.bat :app:testDebugUnitTest --tests '*RestrictionEngineTest.confirmed emergency grant allows the selected foreground app'` failed its assertion because the existing engine blocked an active confirmed grant. A separate real-store test for a shorter local bound followed by rollback also failed before the coordinator reused its verified policy sample.
+
+**Green:** `gradlew.bat :app:testDebugUnitTest --tests '*RestrictionEngineTest*' --tests '*TrustedEmergencyCoordinatorTest*'` passed after composing the frozen policy and recovered emergency state. The engine preserves the verified policy and clock sample, bounds access by both elapsed and local deadlines, and emits grant metadata for selected apps only. The production service and full native build are verified separately. No physical-device behavior was observed.
+
+**Service red:** `gradlew.bat :app:testDebugUnitTest --tests 'com.morningblocker.blocking.ScheduledAppMonitorServiceTest.*grant*' --tests 'com.morningblocker.blocking.ScheduledAppMonitorServiceTest.a command*'` ran five main-looper cases. Four failed on the intended assertions for grant expiry during suspended storage, expired or old-boot results dismissing the block, and a stale block after confirmation. Settings remained accessible. A separate storage-error regression failed when a remembered grant kept a selected app open despite an unavailable current evaluation.
+
+**Service green:** the native service restores a known block at the grant deadline even with a pending storage read, rejects stale results, and reports storage errors while keeping Settings reachable. The reconnect test uses real policy and emergency files and confirms the consumed allowance remains used. The first full run revealed Robolectric tests sharing a process-level DataStore despite separate mocked elapsed clocks. The service integration fixture now gives each test separate temporary files and closes its store scope.
+
+**Full verification:** from Android, `gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a` passed with Node 22.23.4, JDK 17 and SDK 36. JUnit XML reports 264 tests with zero failures, errors or skips. No physical device was tested.
+
+### Review repair for clock failure and session rollover
+
+**Red:** the targeted service tests ending in `a captured rollover*` and `unavailable wall clock*` both failed on the reviewed implementation. A grant queued for an older captured session could dismiss a block after clock rollback. An expired remembered grant triggered repeated foreground reads when the wall clock failed and storage was suspended.
+
+**Green:** service decisions carry the version of their verified native policy sample. A new session invalidates earlier results and remembered fallback authorization. Wall-clock errors retire the remembered deadline from scheduling and keep retries bounded. The full native suite and ARM64 debug build passed again with 266 tests, zero failures, errors or skips. No phone behavior was observed.

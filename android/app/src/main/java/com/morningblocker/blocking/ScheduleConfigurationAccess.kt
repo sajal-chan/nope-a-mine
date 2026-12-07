@@ -5,6 +5,7 @@ import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.storage.PolicyRepository
 import com.morningblocker.emergency.policyEmergencyLock
+import com.morningblocker.emergency.advanceEnforcementRevision
 import kotlinx.coroutines.sync.withLock
 
 class ScheduleConfigurationAccess(
@@ -17,6 +18,7 @@ class ScheduleConfigurationAccess(
     suspend fun save(input: ReadableMap?): Map<String, Any?> {
         val policy = ScheduleConfigurationCodec.decode(input)
         return policyEmergencyLock.withLock {
+            advanceEnforcementRevision()
             ScheduleConfigurationCodec.encode(repository.saveConfiguration(policy, clock()))
         }
     }

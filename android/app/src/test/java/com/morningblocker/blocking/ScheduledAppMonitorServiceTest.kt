@@ -3,18 +3,28 @@ package com.morningblocker.blocking
 import android.app.Application
 import android.content.Intent
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.morningblocker.emergency.AndroidOverrideClock
+import com.morningblocker.emergency.OverrideClock
+import com.morningblocker.emergency.TrustedEmergencyCoordinator
+import com.morningblocker.emergency.advanceFrozenSessionRevision
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
 import com.morningblocker.scheduling.ScheduleRules
 import com.morningblocker.storage.BlockingPolicy
-import com.morningblocker.storage.policyRepository
+import com.morningblocker.storage.PolicyRepository
+import java.io.File
 import java.io.IOException
 import java.time.*
 import kotlinx.coroutines.*
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -26,7 +36,29 @@ import org.robolectric.annotation.LooperMode
 @Config(application = Application::class, sdk = [34])
 @LooperMode(LooperMode.Mode.PAUSED)
 class ScheduledAppMonitorServiceTest {
+    @get:Rule val temporary = TemporaryFolder()
+
     class Service : AppMonitorService() {
+        lateinit var storeDirectory: File
+        private val storeJob = SupervisorJob()
+        private val storeScope = CoroutineScope(Dispatchers.IO + storeJob)
+        val repository by lazy {
+            val store = PreferenceDataStoreFactory.create(scope = storeScope) {
+                File(storeDirectory, "policy.preferences_pb")
+            }
+            PolicyRepository(store, ::advanceFrozenSessionRevision)
+        }
+        private val emergencyStore by lazy {
+            PreferenceDataStoreFactory.create(scope = storeScope) { File(storeDirectory, "emergency.preferences_pb") }
+        }
+
+        override fun createEmergencyCoordinator() = coordinator()
+
+        fun coordinator(clock: () -> OverrideClock = AndroidOverrideClock(this)::read) =
+            TrustedEmergencyCoordinator(repository, emergencyStore, ::readClock, clock)
+
+        suspend fun closeTestStores() = storeJob.cancelAndJoin()
+
         var foreground: String? = "com.instagram.android"
         @Volatile var now = reading("2026-11-02T07:00")
         var configured = true
@@ -38,6 +70,7 @@ class ScheduledAppMonitorServiceTest {
         @Volatile var completed = 0
         @Volatile var policyOnMain = true
         @Volatile var lastDecision: RestrictionDecision? = null
+        @Volatile var evaluationFailure: Exception? = null
         var cancelled = 0
         var failRead = false
         var churn = false
@@ -45,6 +78,7 @@ class ScheduledAppMonitorServiceTest {
         var policyFailure: Exception? = null
         var presentationSucceeds = true
         var useRealPolicy = false
+        var grant: EmergencyGrant? = null
         var hold: CompletableDeferred<Unit>? = null
         var ignoreCancellation = false
         var displayed: RestrictionDecision.Blocked? = null
@@ -74,6 +108,9 @@ class ScheduledAppMonitorServiceTest {
             } catch (error: CancellationException) {
                 cancelled++
                 throw error
+            } catch (error: Exception) {
+                evaluationFailure = error
+                throw error
             } finally { completed++ }
         }
         private fun fixtureDecision(packageName: String?): RestrictionDecision {
@@ -83,6 +120,7 @@ class ScheduledAppMonitorServiceTest {
             val session = RestrictionSession(local.toLocalDate(), policy)
             return when {
                 packageName.isNullOrBlank() -> RestrictionDecision.UnknownForeground(session)
+                grant != null && packageName in selected -> RestrictionDecision.Allowed(session, grant)
                 packageName in selected && packageName != "com.android.settings" && packageName != "com.morningblocker" -> RestrictionDecision.Blocked(packageName, session)
                 else -> RestrictionDecision.Allowed(session)
             }
@@ -302,6 +340,139 @@ class ScheduledAppMonitorServiceTest {
         assertEquals(1, service.hides)
     }
 
+    @Test fun `grant expiration restores the block at its deadline while storage is suspended`() = withService { service ->
+        service.onServiceConnected()
+        service.grant = grantFor(1_200)
+        event(service)
+        assertFalse(EnforcementStatus.blocking)
+
+        service.hold = CompletableDeferred()
+        val completed = service.completed
+        advance(1_199)
+        assertFalse(EnforcementStatus.blocking)
+        assertEquals(completed, service.completed)
+        advance(1)
+        assertTrue(EnforcementStatus.blocking)
+        assertEquals("com.instagram.android", service.displayed?.packageName)
+        assertEquals(completed, service.completed)
+    }
+
+    @Test fun `a grant that expires during evaluation cannot dismiss an existing block`() = withService { service ->
+        service.onServiceConnected()
+        service.grant = grantFor(100)
+        val result = CompletableDeferred<Unit>()
+        service.hold = result
+        event(service)
+
+        advance(100)
+        service.hold = null
+        result.complete(Unit)
+        advance(0)
+        assertTrue(EnforcementStatus.blocking)
+        assertEquals(0, service.hides)
+    }
+
+    @Test fun `an old boot grant cannot dismiss the current overlay`() = withService { service ->
+        service.onServiceConnected()
+        service.grant = grantFor(1_000)
+        val result = CompletableDeferred<Unit>()
+        service.hold = result
+        event(service)
+
+        Settings.Global.putInt(service.contentResolver, Settings.Global.BOOT_COUNT, BOOT_COUNT + 1)
+        service.hold = null
+        result.complete(Unit)
+        advance(0)
+        assertTrue(EnforcementStatus.blocking)
+        assertEquals(0, service.hides)
+    }
+
+    @Test fun `a command during evaluation invalidates a queued block`() = withService { service ->
+        val result = CompletableDeferred<Unit>()
+        service.hold = result
+        service.onServiceConnected()
+
+        var elapsed = 1_000L
+        val coordinator = service.coordinator { OverrideClock(elapsed, BOOT_COUNT) }
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking {
+            coordinator.save(BlockingPolicy(schedule, service.selected))
+            coordinator.request()
+            elapsed += 60_000
+            coordinator.confirm()
+        }
+        service.grant = grantFor(1_000)
+        service.hold = null
+        result.complete(Unit)
+        advance(0)
+        assertFalse(EnforcementStatus.blocking)
+        assertEquals(0, service.shows)
+    }
+
+    @Test fun `a captured rollover invalidates a queued grant even after wall clock rollback`() = withService { service ->
+        val coordinator = service.coordinator()
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking { coordinator.save(BlockingPolicy(schedule, service.selected)) }
+        service.onServiceConnected()
+        val result = CompletableDeferred<Unit>()
+        service.grant = grantFor(1_000)
+        service.hold = result
+        event(service)
+
+        service.now = reading("2026-11-03T07:00")
+        val current = runBlocking { coordinator.configuration() }
+        assertEquals("2026-11-03", current.activeSession?.identity)
+        service.now = reading("2026-11-02T07:00")
+        service.hold = null
+        result.complete(Unit)
+        advance(0)
+        assertTrue(EnforcementStatus.blocking)
+        assertEquals(0, service.hides)
+    }
+
+    @Test fun `grant expiration during navigation leaves Settings reachable`() = withService { service ->
+        service.grant = grantFor(100)
+        service.onServiceConnected()
+        service.hold = CompletableDeferred()
+        service.foreground = "com.android.settings"
+
+        advance(100)
+        assertFalse(EnforcementStatus.blocking)
+        assertEquals(0, service.shows)
+    }
+
+    @Test fun `a storage failure suspends remembered permission while keeping Settings reachable`() = withService { service ->
+        service.grant = grantFor(10_000)
+        service.onServiceConnected()
+        assertFalse(EnforcementStatus.blocking)
+
+        service.policyFailure = IOException("Store unavailable")
+        event(service)
+        assertTrue(EnforcementStatus.blocking)
+        assertNotNull(EnforcementStatus.error)
+
+        service.foreground = "com.android.settings"
+        event(service)
+        assertFalse(EnforcementStatus.blocking)
+    }
+
+    @Test fun `unavailable wall clock at grant expiry keeps callbacks bounded while storage waits`() = withService { service ->
+        service.grant = grantFor(100)
+        service.onServiceConnected()
+        service.hold = CompletableDeferred()
+        event(service)
+        service.clockFails = true
+
+        val reads = service.reads
+        advance(1_000)
+        assertTrue("Repeated foreground reads: ${service.reads - reads}", service.reads - reads <= 8)
+        assertTrue(EnforcementStatus.error.orEmpty().contains("clock", ignoreCase = true))
+
+        service.clockFails = false
+        advance(1_000)
+        assertTrue(EnforcementStatus.blocking)
+    }
+
     @Test fun `settings stays usable even while policy work is suspended`() = withService { service ->
         service.onServiceConnected()
         service.hold = CompletableDeferred()
@@ -387,11 +558,12 @@ class ScheduledAppMonitorServiceTest {
     @Test fun `production evaluator reads persisted frozen policy and pending edits`() = withService { service ->
         service.useRealPolicy = true
         service.foreground = "com.google.android.youtube"
-        val repository = policyRepository(service)
+        val repository = service.repository
         val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
         runBlocking { repository.save(BlockingPolicy(schedule, setOf("com.google.android.youtube")), reading("2026-11-02T05:00")) }
         service.onServiceConnected()
-        awaitResult { service.completed >= 1 && EnforcementStatus.blocking }
+        awaitResult { service.completed >= 1 }
+        assertNull(service.evaluationFailure?.stackTraceToString(), service.evaluationFailure)
         assertTrue(EnforcementStatus.blocking)
         assertFalse("Persisted policy must be read off main", service.policyOnMain)
         assertEquals("com.google.android.youtube", service.displayed!!.packageName)
@@ -412,7 +584,35 @@ class ScheduledAppMonitorServiceTest {
         assertEquals(0, service.shows)
         assertFalse("Persisted policy must be read off main", service.policyOnMain)
         assertFalse(EnforcementStatus.blocking)
+        assertNull(service.evaluationFailure?.stackTraceToString(), service.evaluationFailure)
         assertNull(EnforcementStatus.error)
+    }
+
+    @Test fun `reconnection recovers an expired persisted grant without restoring its allowance`() = withService { service ->
+        service.useRealPolicy = true
+        val coordinator = service.coordinator()
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking {
+            coordinator.save(BlockingPolicy(schedule, service.selected))
+            coordinator.request()
+        }
+        advance(60_000)
+        runBlocking { requireNotNull(coordinator.confirm()) }
+        service.onServiceConnected()
+        awaitResult { service.completed >= 1 }
+        assertNull(service.evaluationFailure?.stackTraceToString(), service.evaluationFailure)
+        assertNotNull((service.lastDecision as RestrictionDecision.Allowed).grant)
+        assertFalse(EnforcementStatus.blocking)
+
+        service.onUnbind(Intent())
+        advance(300_000)
+        val completed = service.completed
+        service.onServiceConnected()
+        awaitResult { service.completed > completed }
+        assertTrue(EnforcementStatus.blocking)
+        val status = runBlocking { requireNotNull(coordinator.status()) }
+        assertTrue(status.used)
+        assertNull(status.unlockUntilElapsedMillis)
     }
 
     private fun event(service: Service) {
@@ -428,9 +628,24 @@ class ScheduledAppMonitorServiceTest {
     }
     private fun withService(test: (Service) -> Unit) {
         val controller = Robolectric.buildService(Service::class.java).create()
-        try { test(controller.get()) } finally { controller.destroy() }
+        val service = controller.get()
+        try {
+            service.storeDirectory = temporary.newFolder()
+            Settings.Global.putInt(service.contentResolver, Settings.Global.BOOT_COUNT, BOOT_COUNT)
+            test(service)
+        } finally {
+            controller.destroy()
+            runBlocking { service.closeTestStores() }
+        }
     }
     companion object {
+        private const val BOOT_COUNT = 7
+
+        private fun grantFor(duration: Long): EmergencyGrant {
+            val now = SystemClock.elapsedRealtime()
+            return EmergencyGrant(OverrideClock(now, BOOT_COUNT), now + duration)
+        }
+
         private fun reading(local: String): ClockReading {
             val zone = ZoneId.of("Asia/Kolkata")
             return ClockReading(LocalDateTime.parse(local).atZone(zone).toInstant(), zone)
