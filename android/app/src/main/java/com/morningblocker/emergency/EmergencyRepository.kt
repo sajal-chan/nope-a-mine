@@ -6,48 +6,118 @@ import androidx.datastore.preferences.core.*
 import java.io.IOException
 
 /** All commands, context sampling, recovery, and usage updates are serialized in one store. */
-class EmergencyRepository(
+internal data class EmergencySample(
+    val sessionId: String?,
+    val clock: OverrideClock,
+    val remainingMillis: Long,
+)
+
+internal fun interface EmergencySampleProvider {
+    suspend fun read(): EmergencySample
+}
+
+class EmergencyRepository private constructor(
     private val store: DataStore<Preferences>,
-    private val context: suspend () -> EmergencyContext,
+    private val sample: EmergencySampleProvider,
 ) {
-    suspend fun status(): EmergencyState = execute(Command.STATUS)
-    suspend fun request(): EmergencyState = execute(Command.REQUEST)
-    suspend fun confirm(): EmergencyState = execute(Command.CONFIRM)
-    suspend fun cancel(): EmergencyState = execute(Command.CANCEL)
+    constructor(store: DataStore<Preferences>, context: suspend () -> EmergencyContext) :
+        this(store, EmergencySampleProvider {
+            val current = context()
+            EmergencySample(current.sessionId, current.clock, current.sessionRemainingMillis)
+        })
+
+    suspend fun status(): EmergencyState = requireNotNull(execute(Command.STATUS))
+    suspend fun request(): EmergencyState = requireNotNull(execute(Command.REQUEST))
+    suspend fun confirm(): EmergencyState = requireNotNull(execute(Command.CONFIRM))
+    suspend fun cancel(): EmergencyState = requireNotNull(execute(Command.CANCEL))
+
+    internal suspend fun trustedStatus(): EmergencyState? = execute(Command.STATUS)
+    internal suspend fun trustedRequest(): EmergencyState? = execute(Command.REQUEST)
+    internal suspend fun trustedConfirm(): EmergencyState? = execute(Command.CONFIRM)
+    internal suspend fun trustedCancel(): EmergencyState? = execute(Command.CANCEL)
 
     private enum class Command { STATUS, REQUEST, CONFIRM, CANCEL }
     private data class Record(val state: EmergencyState?, val usedSessions: Set<String>)
 
-    private suspend fun execute(command: Command): EmergencyState {
-        var rejection: IllegalStateException? = null
-        val updated = store.edit { preferences ->
-            val record = decode(preferences)
-            // Sample inside serialization, not before waiting for another command's write.
-            val current = context()
-            val saved = record.state?.takeIf { it.sessionId == current.sessionId }
-                ?: EmergencyState(
-                    current.sessionId, current.clock.bootCount, current.clock.elapsedRealtimeMillis,
-                    used = current.sessionId in record.usedSessions,
-                )
-            val recovered = EmergencyAccess.advance(saved, current)
-            rejection = null
-            val next = try {
-                when (command) {
-                    Command.STATUS -> recovered
-                    Command.REQUEST -> EmergencyAccess.request(recovered, current)
-                    Command.CONFIRM -> EmergencyAccess.confirm(recovered, current)
-                    Command.CANCEL -> EmergencyAccess.cancel(recovered, current)
+    private suspend fun execute(command: Command): EmergencyState? {
+        var currentCommand = command
+        repeat(4) {
+            var rejection: IllegalStateException? = null
+            val updated = store.edit { preferences ->
+                val record = decode(preferences)
+                val current = sample.read()
+                val sessionId = current.sessionId ?: record.state?.sessionId
+                if (sessionId == null) {
+                    if (currentCommand != Command.STATUS && currentCommand != Command.CANCEL) {
+                        rejection = IllegalStateException("No active morning restriction")
+                    }
+                    return@edit
                 }
-            } catch (error: IllegalStateException) {
-                // Commit required boot/window recovery even when a user command is rejected.
-                rejection = error
-                recovered
+                val effective = EmergencyContext(
+                    sessionId, current.clock,
+                    if (current.sessionId == null) 0 else current.remainingMillis,
+                )
+                val saved = record.state?.takeIf { it.sessionId == sessionId }
+                    ?: EmergencyState(
+                        sessionId, current.clock.bootCount, current.clock.elapsedRealtimeMillis,
+                        used = sessionId in record.usedSessions,
+                    )
+                val recovered = EmergencyAccess.advance(saved, effective)
+                rejection = null
+                val next = try {
+                    when (currentCommand) {
+                        Command.STATUS -> recovered
+                        Command.REQUEST -> EmergencyAccess.request(recovered, effective)
+                        Command.CONFIRM -> EmergencyAccess.confirm(recovered, effective)
+                        Command.CANCEL -> EmergencyAccess.cancel(recovered, effective)
+                    }
+                } catch (error: IllegalStateException) {
+                    rejection = error
+                    recovered
+                }
+                val used = if (next.used) record.usedSessions + next.sessionId else record.usedSessions
+                encode(preferences, next, used)
             }
-            val used = if (next.used) record.usedSessions + next.sessionId else record.usedSessions
-            encode(preferences, next, used)
+            rejection?.let { throw it }
+            val result = decode(updated).state ?: return null
+            if (result.phase != EmergencyPhase.OVERRIDE_ACTIVE) return result
+            val fresh = sample.read()
+            val freshContext = EmergencyContext(
+                result.sessionId, fresh.clock,
+                if (fresh.sessionId == result.sessionId) fresh.remainingMillis else 0,
+            )
+            val checked = EmergencyAccess.advance(result, freshContext)
+            if (fresh.sessionId == result.sessionId &&
+                checked.phase == EmergencyPhase.OVERRIDE_ACTIVE &&
+                checked.unlockUntilElapsedMillis == result.unlockUntilElapsedMillis) return checked
+            // Preserve the stricter observation before sampling again. Another command may
+            // have replaced this record while the post-write sample was being obtained.
+            store.edit { preferences ->
+                val record = decode(preferences)
+                val saved = record.state
+                if (saved != null && saved.sessionId == result.sessionId &&
+                    saved.bootCount == result.bootCount && saved.phase == EmergencyPhase.OVERRIDE_ACTIVE &&
+                    saved.unlockUntilElapsedMillis!! <= result.unlockUntilElapsedMillis!!) {
+                    val observed = if (checked.phase != EmergencyPhase.OVERRIDE_ACTIVE) {
+                        checked.copy(
+                            lastElapsedMillis = if (checked.bootCount == saved.bootCount)
+                                maxOf(checked.lastElapsedMillis, saved.lastElapsedMillis) else checked.lastElapsedMillis,
+                        )
+                    } else {
+                        val elapsed = maxOf(saved.lastElapsedMillis, checked.lastElapsedMillis)
+                        val deadline = minOf(saved.unlockUntilElapsedMillis, checked.unlockUntilElapsedMillis!!)
+                        if (deadline <= elapsed) saved.copy(
+                            lastElapsedMillis = elapsed,
+                            phase = EmergencyPhase.BLOCKING,
+                            unlockUntilElapsedMillis = null,
+                        ) else saved.copy(lastElapsedMillis = elapsed, unlockUntilElapsedMillis = deadline)
+                    }
+                    encode(preferences, observed, record.usedSessions)
+                }
+            }
+            currentCommand = Command.STATUS
         }
-        rejection?.let { throw it }
-        return requireNotNull(decode(updated).state)
+        throw IOException("Emergency context did not stabilize")
     }
 
     private fun decode(preferences: Preferences): Record {
@@ -85,7 +155,9 @@ class EmergencyRepository(
         state.unlockUntilElapsedMillis?.let { preferences[UNTIL] = it } ?: preferences.remove(UNTIL)
     }
 
-    private companion object {
+    companion object {
+        internal fun trusted(store: DataStore<Preferences>, provider: EmergencySampleProvider): EmergencyRepository =
+            EmergencyRepository(store, provider)
         const val CURRENT_SCHEMA = 1
         val SCHEMA = intPreferencesKey("override_schema")
         val SESSION = stringPreferencesKey("override_session")

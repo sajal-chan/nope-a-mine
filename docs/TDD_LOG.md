@@ -292,3 +292,21 @@ Announced cases: no configuration, frozen identity through edits, reopen and loc
 **Green:** the same targeted command passed three tests after implementation, then six after adding concurrency, zone rollback and interrupted-write cases, and seven after adding blank, mismatched, missing-version and wrong-type metadata cases. The temporary reflection helper was replaced with direct typed access. The policy snapshot stores a versioned identity atomically; legacy captured dates migrate without changing frozen or editable policy. See EMERGENCY_ACCESS.md for ledger compatibility and downgrade limits. No emergency integration or physical-device validation is claimed.
 
 **Native regression and build:** with Node 22.23.4, JDK 17 and SDK 36, `gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a` passed (exit 0); JUnit XML reported 244 tests, zero failures, errors or skips. Existing Gradle deprecation warnings remain. This includes the PolicyRepository, ActiveSession, ClockRecovery and RestrictionEngine regressions; no physical device was tested.
+
+## Trusted emergency context (2026-12-07)
+
+Cases announced before implementation include inactive recovery, policy and emergency-store suspensions, clock and boot changes, frozen edits, concurrent saves, cancellation and failed writes.
+
+**Red:** `gradlew.bat :app:testDebugUnitTest --tests "com.morningblocker.emergency.EmergencyRepositoryTest.confirmation rechecks session after persistence completes"` failed one test on the expected assertion. A real emergency DataStore committed confirmation, the test paused the return, moved the morning bound to zero, and the old implementation returned OVERRIDE_ACTIVE.
+
+**Green:** the targeted emergency repository and coordinator suites passed after implementation. A subsequent coordinator test compile/run exposed a JUnit non-void test signature and was corrected. Real-store tests cover empty status, in-window setup, frozen edit, reboot, clock crossing the start and end, and concurrent save during a paused policy read. Existing repository tests cover cancellation and failed emergency persistence. The initial plain JVM temporary-file test hit Windows DataStore rename behavior and was switched to Robolectric, consistent with existing repository tests.
+
+Final verification: from android, gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a exited 0 with 248 tests and zero failures, errors or skips. Node 22.23.4, JDK 17 and SDK 36 were used. Gradle deprecation warnings remain. No physical-device behavior was observed.
+
+### Review repair for witnessed emergency bounds
+
+**Red:** `gradlew.bat :app:testDebugUnitTest --tests "com.morningblocker.emergency.EmergencyRepositoryTest.temporary*"` failed both new behavioral tests. A zero remaining window observed after confirmation was lost on a subsequent active sample, and a temporarily shorter remaining window failed to cap the saved deadline. After an initial repair, the concurrent same-grant status test also failed because exact record equality discarded the earlier observation.
+
+**Green:** `gradlew.bat :app:testDebugUnitTest --tests com.morningblocker.emergency.EmergencyRepositoryTest` exited 0. The recovery edit now retains a witnessed inactive state or the earliest observed deadline for the same active session and boot, including when another status updates its elapsed sample. A changed saved grant is never overwritten and confirmation is not replayed.
+
+The coordinator-targeted suite also passed all seven real-store tests, covering suspended date rollover, cross-date rollback and reopening both stores, cancellation during policy IO, policy corruption, and failed writes.

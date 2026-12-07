@@ -52,6 +52,89 @@ class EmergencyRepositoryTest {
         assertFalse(state.used)
     }
 
+    @Test fun `confirmation rechecks session after persistence completes`() = runBlocking<Unit> {
+        val store = open()
+        val written = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        var pause = false
+        val delayed = object : DataStore<Preferences> {
+            override val data = store.data.data
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                val result = store.data.updateData(transform)
+                if (pause) {
+                    written.complete(Unit)
+                    resume.await()
+                }
+                return result
+            }
+        }
+        val repo = EmergencyRepository(delayed) { now }
+        repo.request()
+        time(160_000)
+        pause = true
+        val confirmation = async { repo.confirm() }
+        written.await()
+        now = now.copy(sessionRemainingMillis = 0)
+        pause = false
+        resume.complete(Unit)
+        assertNotEquals(OVERRIDE_ACTIVE, confirmation.await().phase)
+    }
+
+    @Test fun `temporary session end during confirmation cannot restore access`() = runBlocking<Unit> {
+        val store = open()
+        var reads = 0
+        var confirming = false
+        val repo = EmergencyRepository(store.data) {
+            if (confirming && ++reads == 2) now.copy(sessionRemainingMillis = 0) else now
+        }
+        repo.request()
+        time(160_000)
+        confirming = true
+        val result = repo.confirm()
+        assertNotEquals(OVERRIDE_ACTIVE, result.phase)
+        assertTrue(result.used)
+        assertNotEquals(OVERRIDE_ACTIVE, repo.status().phase)
+    }
+
+    @Test fun `temporary shorter session during confirmation permanently caps access`() = runBlocking<Unit> {
+        val store = open()
+        var reads = 0
+        var confirming = false
+        val repo = EmergencyRepository(store.data) {
+            if (confirming && ++reads == 2) now.copy(sessionRemainingMillis = 5_000) else now
+        }
+        repo.request()
+        time(160_000)
+        confirming = true
+        assertEquals(165_000L, repo.confirm().unlockUntilElapsedMillis)
+        assertEquals(165_000L, repo.status().unlockUntilElapsedMillis)
+    }
+
+    @Test fun `witnessed end survives concurrent status of the same active grant`() = runBlocking<Unit> {
+        val store = open()
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        var reads = 0
+        var confirming = false
+        val repo = EmergencyRepository(store.data) {
+            if (confirming && ++reads == 2) {
+                entered.complete(Unit)
+                resume.await()
+                now.copy(sessionRemainingMillis = 0)
+            } else now
+        }
+        repo.request()
+        time(160_000)
+        confirming = true
+        val confirmation = async { repo.confirm() }
+        entered.await()
+        time(161_000)
+        assertEquals(OVERRIDE_ACTIVE, repo.status().phase)
+        resume.complete(Unit)
+        assertNotEquals(OVERRIDE_ACTIVE, confirmation.await().phase)
+        assertNotEquals(OVERRIDE_ACTIVE, repo.status().phase)
+    }
+
     @Test fun `request deadline survives real file close and reopen`() = runBlocking<Unit> {
         val file = File(temporary.root, "emergency.preferences_pb")
         val first = open(file)

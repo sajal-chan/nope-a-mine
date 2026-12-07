@@ -32,6 +32,22 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
         return configuration(decodeState(updated), now)
     }
 
+    internal suspend fun configurationAtFresh(
+        clock: () -> ClockReading,
+        beforeFinalClock: () -> Unit,
+    ): Pair<PolicyConfiguration, ClockReading> {
+        repeat(4) {
+            val updated = store.edit { preferences ->
+                writeSnapshot(preferences, recoverState(decodeState(preferences), clock()))
+            }
+            val state = decodeState(updated)
+            beforeFinalClock()
+            val now = clock()
+            if (recoverState(state, now) === state) return configuration(state, now) to now
+        }
+        throw IOException("Morning policy context did not stabilize")
+    }
+
     private fun configuration(state: SavedState, now: ClockReading): PolicyConfiguration {
         val local = now.instant.atZone(now.zone).toLocalDateTime()
         val frozen = state.session
