@@ -1,5 +1,8 @@
 package com.morningblocker.blocking
 
+import com.morningblocker.emergency.policyEmergencyLock
+import kotlinx.coroutines.sync.withLock
+
 import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.RestrictionSession
@@ -23,7 +26,8 @@ class RestrictionEngine(
     private val clock: () -> ClockReading = AndroidSessionClock()::read,
 ) {
     suspend fun evaluate(packageName: String?): RestrictionDecision {
-        val session = repository.activeSessionAt(clock()) ?: return RestrictionDecision.Inactive
+        val session = policyEmergencyLock.withLock { repository.activeSessionAt(clock()) }
+            ?: return RestrictionDecision.Inactive
         if (packageName.isNullOrBlank()) return RestrictionDecision.UnknownForeground(session)
         // Settings/revocation and our own configuration interface must remain available.
         if (packageName == "com.android.settings" || packageName == "com.morningblocker") {

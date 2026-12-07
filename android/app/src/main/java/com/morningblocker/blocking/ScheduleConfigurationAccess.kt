@@ -4,14 +4,20 @@ import com.facebook.react.bridge.ReadableMap
 import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.storage.PolicyRepository
+import com.morningblocker.emergency.policyEmergencyLock
+import kotlinx.coroutines.sync.withLock
 
 class ScheduleConfigurationAccess(
     private val repository: PolicyRepository,
     private val clock: () -> ClockReading = AndroidSessionClock()::read,
 ) {
-    suspend fun read(): Map<String, Any?> = ScheduleConfigurationCodec.encode(repository.configurationAt(clock()))
+    suspend fun read(): Map<String, Any?> = policyEmergencyLock.withLock {
+        ScheduleConfigurationCodec.encode(repository.configurationAt(clock()))
+    }
     suspend fun save(input: ReadableMap?): Map<String, Any?> {
         val policy = ScheduleConfigurationCodec.decode(input)
-        return ScheduleConfigurationCodec.encode(repository.saveConfiguration(policy, clock()))
+        return policyEmergencyLock.withLock {
+            ScheduleConfigurationCodec.encode(repository.saveConfiguration(policy, clock()))
+        }
     }
 }
