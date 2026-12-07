@@ -2,7 +2,7 @@
 
 ## Current scope
 
-EmergencyAccess remains pure Kotlin. EmergencyRepository now persists its transitions transactionally using Preferences DataStore, and AndroidOverrideClock reads the native monotonic clock and boot identity. Neither is connected to the live blocker or React Native UI yet. Tests use real temporary files and simulated clock/boot inputs; no real time is slept. The installed prototype does not offer emergency access yet.
+EmergencyAccess is a pure Kotlin state machine. EmergencyRepository persists its transitions using Preferences DataStore, and the native restriction engine uses the recovered state to enforce confirmed grants. The Android service can resume blocking a selected app while it stays foreground and React Native is closed. Emergency controls in the bridge and blocking surface are later tasks. The existing scheduling APK predates this integration.
 
 ## Inputs and state
 
@@ -49,10 +49,12 @@ AndroidOverrideClock reads [SystemClock.elapsedRealtime](https://developer.andro
 
 The new tests cover 25 file/transaction cases, five Android clock-reader cases, and one shared-store factory case. They verify real close/reopen, concurrent requests/confirmations, cancellation, simulated boot changes, corruption, IO failures, usage retention, and session-end caps. Clock tests run under Robolectric API 34. These are not actual device process-kill, deep-sleep, or reboot results.
 
-A returned phase is a time-specific snapshot. Re-evaluate with a fresh native clock before authorizing access; do not treat a previously returned OVERRIDE_ACTIVE value as timeless authority. Connecting the context provider to PolicyRepository's frozen session, native UI/bridge, foreground enforcement, boot/time-change events, and physical Samsung testing remains separate work. Recovery currently occurs lazily when a native repository command/status call runs; no receiver has been added.
+A returned phase is a time-specific snapshot. The restriction engine uses the same verified policy and clock sample as the recovered state. Waiting and ready states keep selected apps blocked. A confirmed grant must match the frozen session and boot and remain within both the elapsed deadline and the current local morning window.
+
+The service checks foreground, session dates and window bounds, out-of-order command revisions, and grant boot and elapsed bounds before applying asynchronous results. While a confirmed grant is in use it retains the frozen selection and schedules a callback by the grant deadline. It can restore the block for a selected foreground app while another storage read is suspended. Known safe presentation is used on evaluation failure and Settings stays reachable.
 
 The native trusted coordinator serializes schedule configuration, restriction policy reads, and emergency commands through one process-wide mutex. The order is coordinator mutex, emergency DataStore edit, then policy DataStore edit when sampling an emergency context. Policy edits never call emergency operations. Ordinary policy repository calls used by tests operate directly on their injected stores and do not acquire this mutex. Production bridge and restriction engine accesses acquire it before policy reads or writes.
 
 The provider samples the monotonic boot clock after policy persistence and before the final wall-clock reading. It evaluates the committed frozen snapshot against the fresh wall time and retries a required session capture up to four times. Inactive operation recovers an existing emergency record using its original session identity and a zero remaining bound. A fresh empty store returns no state and exposes INACTIVE through the coordinator phase. Confirmed active state is rechecked after emergency persistence and may only be recovered through status, never by replaying confirmation. Instability beyond four recovery attempts fails with an IO error.
 
-The two DataStores remain independent transactions. The shared mutex only coordinates callers using these native entry points within the process. Cancellation and IO errors propagate, and committed emergency usage remains consumed if a later validation fails. Access decisions and presentation still require fresh evaluation by subsequent integration work.
+The two DataStores remain independent transactions. The shared mutex coordinates callers using these native entry points within the process. Cancellation and IO errors propagate, and committed emergency usage remains consumed if a later validation fails. Device testing still needs to confirm callback delivery across sleep, restarts, and manufacturer differences.
