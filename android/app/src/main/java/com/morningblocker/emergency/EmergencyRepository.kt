@@ -83,13 +83,38 @@ class EmergencyRepository private constructor(
             if (result.phase != EmergencyPhase.OVERRIDE_ACTIVE) return result
             val fresh = sample.read()
             val freshContext = EmergencyContext(
-                fresh.sessionId ?: result.sessionId, fresh.clock,
-                if (fresh.sessionId == null) 0 else fresh.remainingMillis,
+                result.sessionId, fresh.clock,
+                if (fresh.sessionId == result.sessionId) fresh.remainingMillis else 0,
             )
             val checked = EmergencyAccess.advance(result, freshContext)
             if (fresh.sessionId == result.sessionId &&
                 checked.phase == EmergencyPhase.OVERRIDE_ACTIVE &&
                 checked.unlockUntilElapsedMillis == result.unlockUntilElapsedMillis) return checked
+            // Preserve the stricter observation before sampling again. Another command may
+            // have replaced this record while the post-write sample was being obtained.
+            store.edit { preferences ->
+                val record = decode(preferences)
+                val saved = record.state
+                if (saved != null && saved.sessionId == result.sessionId &&
+                    saved.bootCount == result.bootCount && saved.phase == EmergencyPhase.OVERRIDE_ACTIVE &&
+                    saved.unlockUntilElapsedMillis!! <= result.unlockUntilElapsedMillis!!) {
+                    val observed = if (checked.phase != EmergencyPhase.OVERRIDE_ACTIVE) {
+                        checked.copy(
+                            lastElapsedMillis = if (checked.bootCount == saved.bootCount)
+                                maxOf(checked.lastElapsedMillis, saved.lastElapsedMillis) else checked.lastElapsedMillis,
+                        )
+                    } else {
+                        val elapsed = maxOf(saved.lastElapsedMillis, checked.lastElapsedMillis)
+                        val deadline = minOf(saved.unlockUntilElapsedMillis, checked.unlockUntilElapsedMillis!!)
+                        if (deadline <= elapsed) saved.copy(
+                            lastElapsedMillis = elapsed,
+                            phase = EmergencyPhase.BLOCKING,
+                            unlockUntilElapsedMillis = null,
+                        ) else saved.copy(lastElapsedMillis = elapsed, unlockUntilElapsedMillis = deadline)
+                    }
+                    encode(preferences, observed, record.usedSessions)
+                }
+            }
             currentCommand = Command.STATUS
         }
         throw IOException("Emergency context did not stabilize")
