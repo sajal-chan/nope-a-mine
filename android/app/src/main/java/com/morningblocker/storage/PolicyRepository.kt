@@ -16,7 +16,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 /** Async, atomic configuration persistence. Never silently discard damaged or newer data. */
-class PolicyRepository(private val store: DataStore<Preferences>) {
+class PolicyRepository(
+    private val store: DataStore<Preferences>,
+    private val onSessionCapture: () -> Unit = {},
+) {
     /** Latest configured policy, which may be deferred. Enforcement must use activeSessionAt. */
     val policies: Flow<BlockingPolicy?> = store.data.map { decodeState(it).policy }
 
@@ -26,7 +29,7 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
 
     suspend fun configurationAt(now: ClockReading): PolicyConfiguration {
         val updated = store.edit { preferences ->
-            val resolved = recoverState(decodeState(preferences), now)
+            val resolved = captureState(preferences, now)
             writeSnapshot(preferences, resolved)
         }
         return configuration(decodeState(updated), now)
@@ -38,7 +41,7 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
     ): Pair<PolicyConfiguration, ClockReading> {
         repeat(4) {
             val updated = store.edit { preferences ->
-                writeSnapshot(preferences, recoverState(decodeState(preferences), clock()))
+                writeSnapshot(preferences, captureState(preferences, clock()))
             }
             val state = decodeState(updated)
             beforeFinalClock()
@@ -70,7 +73,7 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
     suspend fun saveConfiguration(policy: BlockingPolicy, now: ClockReading): PolicyConfiguration {
         val updated = store.edit { preferences ->
             // Capture the old policy first, even if this edit is the first operation in its window.
-            val state = recoverState(decodeState(preferences), now)
+            val state = captureState(preferences, now)
             val today = now.instant.atZone(now.zone).toLocalDate()
             val protectedDate = state.session?.date?.takeIf { !it.isBefore(today) }
             val effectiveFrom = protectedDate?.plusDays(1) ?: today
@@ -79,7 +82,7 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
             preferences[EFFECTIVE_FROM] = effectiveFrom.toString()
             writeSnapshot(preferences, state)
             // First-time in-window setup becomes active in this same committed view.
-            writeSnapshot(preferences, recoverState(decodeState(preferences), now))
+            writeSnapshot(preferences, captureState(preferences, now))
         }
         return configuration(decodeState(updated), now)
     }
@@ -89,6 +92,13 @@ class PolicyRepository(private val store: DataStore<Preferences>) {
         val effectiveFrom: LocalDate = LocalDate.MIN,
         val session: RestrictionSession? = null,
     )
+
+    private fun captureState(preferences: Preferences, now: ClockReading): SavedState {
+        val saved = decodeState(preferences)
+        val resolved = recoverState(saved, now)
+        if (resolved !== saved) onSessionCapture()
+        return resolved
+    }
 
     private fun recoverState(saved: SavedState, now: ClockReading): SavedState {
         val local = now.instant.atZone(now.zone).toLocalDateTime()

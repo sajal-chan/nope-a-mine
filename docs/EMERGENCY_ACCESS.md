@@ -43,7 +43,7 @@ The emergency schema already accepts nonblank string identities and preserves it
 
 Recovery and commands are atomic. Required boot/window recovery is committed even when a command is rejected with IllegalStateException; that rejection is thrown after the recovery commit. IO, context/clock failures, corrupt state, future schemas, or elapsed regression do not silently reset usage. A failed confirmation commit returns an error and cannot return an access grant. Deadline fields and the usage set are validated together.
 
-AndroidOverrideClock reads [SystemClock.elapsedRealtime](https://developer.android.com/reference/android/os/SystemClock), which includes deep sleep, and [Settings.Global.BOOT_COUNT](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT). Boot identity is reread each sample. Missing, unreadable, or negative boot identity reports IOException rather than guessing. Only emergency operations depend on that reader; morning schedules still use wall time/current zone. No permissions or dependencies were added.
+AndroidOverrideClock reads [SystemClock.elapsedRealtime](https://developer.android.com/reference/android/os/SystemClock), which includes deep sleep, and [Settings.Global.BOOT_COUNT](https://developer.android.com/reference/android/provider/Settings.Global#BOOT_COUNT). Boot identity is reread each sample. Missing, unreadable, or negative boot identity reports IOException. Morning policy uses wall time and the current zone. The service reports unavailable enforcement when the combined native evaluation cannot read the emergency clock.
 
 ## Verification and remaining integration
 
@@ -51,7 +51,7 @@ The new tests cover 25 file/transaction cases, five Android clock-reader cases, 
 
 A returned phase is a time-specific snapshot. The restriction engine uses the same verified policy and clock sample as the recovered state. Waiting and ready states keep selected apps blocked. A confirmed grant must match the frozen session and boot and remain within both the elapsed deadline and the current local morning window.
 
-The service checks foreground, session dates and window bounds, out-of-order command revisions, and grant boot and elapsed bounds before applying asynchronous results. While a confirmed grant is in use it retains the frozen selection and schedules a callback by the grant deadline. It can restore the block for a selected foreground app while another storage read is suspended. Known safe presentation is used on evaluation failure and Settings stays reachable.
+The service checks foreground, window bounds, command and frozen-session revisions, and grant boot and elapsed bounds before applying asynchronous results. While a confirmed grant is in use it retains the frozen selection and schedules a callback by the grant deadline. It can restore the block for a selected foreground app while another storage read is suspended. If the wall clock is unavailable, the service reports the failure and resumes its bounded retry cadence. Settings stays reachable.
 
 The native trusted coordinator serializes schedule configuration, restriction policy reads, and emergency commands through one process-wide mutex. The order is coordinator mutex, emergency DataStore edit, then policy DataStore edit when sampling an emergency context. Policy edits never call emergency operations. Ordinary policy repository calls used by tests operate directly on their injected stores and do not acquire this mutex. Production bridge and restriction engine accesses acquire it before policy reads or writes.
 

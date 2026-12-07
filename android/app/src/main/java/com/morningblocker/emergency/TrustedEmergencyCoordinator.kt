@@ -9,20 +9,30 @@ import com.morningblocker.storage.PolicyConfiguration
 import com.morningblocker.storage.PolicyRepository
 import com.morningblocker.storage.policyRepository
 import java.time.Duration
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal val policyEmergencyLock = Mutex()
-private val policyEmergencyRevision = AtomicLong()
-internal fun enforcementRevision(): Long = policyEmergencyRevision.get()
-internal fun advanceEnforcementRevision() { policyEmergencyRevision.incrementAndGet() }
+data class EnforcementVersion(val revision: Long = 0, val sessionRevision: Long = 0)
+
+private val policyEmergencyVersion = AtomicReference(EnforcementVersion())
+internal fun enforcementVersion(): EnforcementVersion = policyEmergencyVersion.get()
+
+internal fun advanceEnforcementRevision() {
+    policyEmergencyVersion.updateAndGet { it.copy(revision = it.revision + 1) }
+}
+
+internal fun advanceFrozenSessionRevision() {
+    policyEmergencyVersion.updateAndGet { EnforcementVersion(it.revision + 1, it.sessionRevision + 1) }
+}
 
 data class EmergencyEnforcementSnapshot(
     val session: RestrictionSession?,
     val emergency: EmergencyState?,
     val clock: OverrideClock,
     val remainingMillis: Long,
+    val version: EnforcementVersion,
 )
 
 class TrustedEmergencyCoordinator internal constructor(
@@ -59,7 +69,7 @@ class TrustedEmergencyCoordinator internal constructor(
         val session = configuration.activeSession
         val remaining = session?.let { Duration.between(local, it.window.endsAt).toMillis() } ?: 0L
         val clock = requireNotNull(monotonic)
-        lastEnforcementSample = EmergencyEnforcementSnapshot(session, null, clock, remaining)
+        lastEnforcementSample = EmergencyEnforcementSnapshot(session, null, clock, remaining, enforcementVersion())
         return EmergencySample(session?.identity, clock, remaining)
     }
 

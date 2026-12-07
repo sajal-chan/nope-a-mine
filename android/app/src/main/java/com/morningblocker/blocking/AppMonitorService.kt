@@ -10,8 +10,9 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import com.morningblocker.emergency.AndroidOverrideClock
+import com.morningblocker.emergency.EnforcementVersion
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
-import com.morningblocker.emergency.enforcementRevision
+import com.morningblocker.emergency.enforcementVersion
 import com.morningblocker.emergency.trustedEmergencyCoordinator
 import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
@@ -36,6 +37,7 @@ open class AppMonitorService : AccessibilityService() {
     private data class RememberedGrant(
         val session: RestrictionSession,
         val grant: EmergencyGrant,
+        val version: EnforcementVersion,
         var expired: Boolean = false,
     )
     private var rememberedGrant: RememberedGrant? = null
@@ -116,7 +118,7 @@ open class AppMonitorService : AccessibilityService() {
             return
         }
         val token = generation
-        val revision = enforcementRevision()
+        val startingVersion = enforcementVersion()
         val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val decision = withContext(policyDispatcher()) { evaluateRestriction(observed) }
@@ -129,20 +131,21 @@ open class AppMonitorService : AccessibilityService() {
                     return@launch
                 }
                 val currentDecision = decisionIsCurrent(decision)
-                if (revision != enforcementRevision()) {
+                val version = decision.version ?: startingVersion
+                if (version != enforcementVersion()) {
                     unresolved = true
                     return@launch
                 }
                 if (!currentDecision) {
                     // A grant can end between the storage read and main-thread delivery.
                     if (decision is RestrictionDecision.Allowed && decision.grant != null) {
-                        rememberedGrant = RememberedGrant(decision.session, decision.grant, expired = true)
+                        rememberedGrant = RememberedGrant(decision.session, decision.grant, version, expired = true)
                         checkRememberedGrant(current, latest)
                     }
                     unresolved = true
                     return@launch
                 }
-                rememberDecision(decision)
+                rememberDecision(decision, version)
                 if (foregroundFailure == null) clearServiceError()
                 unresolved = !current.applyDecision(decision)
                 EnforcementStatus.blocking = current.isBlocking
@@ -217,10 +220,10 @@ open class AppMonitorService : AccessibilityService() {
         false
     }
 
-    private fun rememberDecision(decision: RestrictionDecision) {
+    private fun rememberDecision(decision: RestrictionDecision, version: EnforcementVersion) {
         when (decision) {
             is RestrictionDecision.Allowed -> {
-                if (decision.grant != null) rememberedGrant = RememberedGrant(decision.session, decision.grant)
+                if (decision.grant != null) rememberedGrant = RememberedGrant(decision.session, decision.grant, version)
                 else if (rememberedGrant?.session?.identity != decision.session.identity) {
                     rememberedGrant = null
                 }
@@ -232,10 +235,17 @@ open class AppMonitorService : AccessibilityService() {
 
     private fun checkRememberedGrant(current: ForegroundGate, foreground: String?) {
         val remembered = rememberedGrant ?: return
+        if (remembered.version.sessionRevision != enforcementVersion().sessionRevision) {
+            rememberedGrant = null
+            return
+        }
         val session = remembered.session
         val active = try {
             sessionIsCurrent(session)
         } catch (error: RuntimeException) {
+            // Do not keep scheduling the remembered deadline when the clock cannot validate it.
+            remembered.expired = true
+            unresolved = true
             reportError("Native clock unavailable: ${error.javaClass.simpleName}")
             return
         }
@@ -247,7 +257,7 @@ open class AppMonitorService : AccessibilityService() {
         remembered.expired = true
         if (foreground != null && foreground != "com.android.settings" && foreground != packageName &&
             foreground in session.policy.blockedPackages) {
-            unresolved = !current.applyDecision(RestrictionDecision.Blocked(foreground, session))
+            unresolved = !current.applyDecision(RestrictionDecision.Blocked(foreground, session, remembered.version))
             EnforcementStatus.blocking = current.isBlocking
         }
     }
@@ -265,7 +275,8 @@ open class AppMonitorService : AccessibilityService() {
     private fun releaseExpiredBlock(current: ForegroundGate) {
         val block = current.displayedBlock ?: return
         try {
-            if (!sessionIsCurrent(block.session)) {
+            val newSession = block.version?.sessionRevision?.let { it != enforcementVersion().sessionRevision } == true
+            if (newSession || !sessionIsCurrent(block.session)) {
                 current.close()
                 EnforcementStatus.blocking = false
             }

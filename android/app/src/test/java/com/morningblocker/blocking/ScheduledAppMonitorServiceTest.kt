@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.morningblocker.emergency.AndroidOverrideClock
 import com.morningblocker.emergency.OverrideClock
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
+import com.morningblocker.emergency.advanceFrozenSessionRevision
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
@@ -42,9 +43,10 @@ class ScheduledAppMonitorServiceTest {
         private val storeJob = SupervisorJob()
         private val storeScope = CoroutineScope(Dispatchers.IO + storeJob)
         val repository by lazy {
-            PolicyRepository(PreferenceDataStoreFactory.create(scope = storeScope) {
+            val store = PreferenceDataStoreFactory.create(scope = storeScope) {
                 File(storeDirectory, "policy.preferences_pb")
-            })
+            }
+            PolicyRepository(store, ::advanceFrozenSessionRevision)
         }
         private val emergencyStore by lazy {
             PreferenceDataStoreFactory.create(scope = storeScope) { File(storeDirectory, "emergency.preferences_pb") }
@@ -407,6 +409,27 @@ class ScheduledAppMonitorServiceTest {
         assertEquals(0, service.shows)
     }
 
+    @Test fun `a captured rollover invalidates a queued grant even after wall clock rollback`() = withService { service ->
+        val coordinator = service.coordinator()
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking { coordinator.save(BlockingPolicy(schedule, service.selected)) }
+        service.onServiceConnected()
+        val result = CompletableDeferred<Unit>()
+        service.grant = grantFor(1_000)
+        service.hold = result
+        event(service)
+
+        service.now = reading("2026-11-03T07:00")
+        val current = runBlocking { coordinator.configuration() }
+        assertEquals("2026-11-03", current.activeSession?.identity)
+        service.now = reading("2026-11-02T07:00")
+        service.hold = null
+        result.complete(Unit)
+        advance(0)
+        assertTrue(EnforcementStatus.blocking)
+        assertEquals(0, service.hides)
+    }
+
     @Test fun `grant expiration during navigation leaves Settings reachable`() = withService { service ->
         service.grant = grantFor(100)
         service.onServiceConnected()
@@ -431,6 +454,23 @@ class ScheduledAppMonitorServiceTest {
         service.foreground = "com.android.settings"
         event(service)
         assertFalse(EnforcementStatus.blocking)
+    }
+
+    @Test fun `unavailable wall clock at grant expiry keeps callbacks bounded while storage waits`() = withService { service ->
+        service.grant = grantFor(100)
+        service.onServiceConnected()
+        service.hold = CompletableDeferred()
+        event(service)
+        service.clockFails = true
+
+        val reads = service.reads
+        advance(1_000)
+        assertTrue("Repeated foreground reads: ${service.reads - reads}", service.reads - reads <= 8)
+        assertTrue(EnforcementStatus.error.orEmpty().contains("clock", ignoreCase = true))
+
+        service.clockFails = false
+        advance(1_000)
+        assertTrue(EnforcementStatus.blocking)
     }
 
     @Test fun `settings stays usable even while policy work is suspended`() = withService { service ->

@@ -324,3 +324,9 @@ Cases announced before development include waiting and ready states, confirmed a
 **Service green:** the native service restores a known block at the grant deadline even with a pending storage read, rejects stale results, and reports storage errors while keeping Settings reachable. The reconnect test uses real policy and emergency files and confirms the consumed allowance remains used. The first full run revealed Robolectric tests sharing a process-level DataStore despite separate mocked elapsed clocks. The service integration fixture now gives each test separate temporary files and closes its store scope.
 
 **Full verification:** from Android, `gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a` passed with Node 22.23.4, JDK 17 and SDK 36. JUnit XML reports 264 tests with zero failures, errors or skips. No physical device was tested.
+
+### Review repair for clock failure and session rollover
+
+**Red:** the targeted service tests ending in `a captured rollover*` and `unavailable wall clock*` both failed on the reviewed implementation. A grant queued for an older captured session could dismiss a block after clock rollback. An expired remembered grant triggered repeated foreground reads when the wall clock failed and storage was suspended.
+
+**Green:** service decisions carry the version of their verified native policy sample. A new session invalidates earlier results and remembered fallback authorization. Wall-clock errors retire the remembered deadline from scheduling and keep retries bounded. The full native suite and ARM64 debug build passed again with 266 tests, zero failures, errors or skips. No phone behavior was observed.
