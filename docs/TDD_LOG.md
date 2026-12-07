@@ -310,3 +310,11 @@ Final verification: from android, gradlew.bat :app:testDebugUnitTest :app:assemb
 **Green:** `gradlew.bat :app:testDebugUnitTest --tests com.morningblocker.emergency.EmergencyRepositoryTest` exited 0. The recovery edit now retains a witnessed inactive state or the earliest observed deadline for the same active session and boot, including when another status updates its elapsed sample. A changed saved grant is never overwritten and confirmation is not replayed.
 
 The coordinator-targeted suite also passed all seven real-store tests, covering suspended date rollover, cross-date rollback and reopening both stores, cancellation during policy IO, policy corruption, and failed writes.
+
+## Native emergency enforcement (2026-12-07)
+
+Cases announced before development include waiting and ready states, confirmed access, the exact access deadline, selected packages, clock-bound changes, stale responses, and native foreground expiry.
+
+**Red:** `gradlew.bat :app:testDebugUnitTest --tests '*RestrictionEngineTest.confirmed emergency grant allows the selected foreground app'` failed its assertion because the existing engine blocked an active confirmed grant. A separate real-store test for a shorter local bound followed by rollback also failed before the coordinator reused its verified policy sample.
+
+**Green:** `gradlew.bat :app:testDebugUnitTest --tests '*RestrictionEngineTest*' --tests '*TrustedEmergencyCoordinatorTest*'` passed after composing the frozen policy and recovered emergency state. The engine preserves the verified policy and clock sample, bounds access by both elapsed and local deadlines, and emits grant metadata for selected apps only. The production service and full native build are verified separately. No physical-device behavior was observed.

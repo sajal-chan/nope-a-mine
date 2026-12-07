@@ -8,6 +8,9 @@ import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.storage.BlockingPolicy
 import com.morningblocker.storage.PolicyRepository
+import com.morningblocker.emergency.TrustedEmergencyCoordinator
+import com.morningblocker.emergency.OverrideClock
+import kotlinx.coroutines.sync.Mutex
 import java.io.File
 import java.io.IOException
 import java.time.DayOfWeek
@@ -48,6 +51,66 @@ class RestrictionEngineTest {
     private val before = at("2026-11-02T05:00")
     private var now = at("2026-11-02T07:00")
     private val instagram = "com.instagram.android"
+
+    @Test fun `confirmed emergency grant allows the selected foreground app`() = runBlocking<Unit> {
+        val opened = open()
+        val emergencyJob = SupervisorJob().also(jobs::add)
+        val emergencyStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(Dispatchers.IO + emergencyJob),
+            produceFile = { File(temporary.root, "engine-emergency.preferences_pb") },
+        )
+        var elapsed = 1_000L
+        val coordinator = TrustedEmergencyCoordinator(
+            opened.repository, emergencyStore, { now }, { OverrideClock(elapsed, 1) }, Mutex(),
+        )
+        coordinator.save(policy(packages = setOf(instagram, youtube)))
+        val restriction = RestrictionEngine(coordinator)
+        assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Blocked)
+        coordinator.request()
+        assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Blocked)
+        elapsed += 60_000
+        assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Blocked)
+        coordinator.confirm()
+        val allowed = restriction.evaluate(instagram) as RestrictionDecision.Allowed
+        assertEquals(361_000L, allowed.grant!!.unlockUntilElapsedMillis)
+        assertNotNull((restriction.evaluate(youtube) as RestrictionDecision.Allowed).grant)
+        assertNull((restriction.evaluate(reddit) as RestrictionDecision.Allowed).grant)
+        assertNull((restriction.evaluate("com.android.settings") as RestrictionDecision.Allowed).grant)
+        elapsed = 360_999
+        assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Allowed)
+        elapsed = 361_000
+        assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Blocked)
+    }
+
+    @Test fun `shorter bound observed after status stays capped after clock rollback`() = runBlocking<Unit> {
+        val opened = open()
+        val emergencyJob = SupervisorJob().also(jobs::add)
+        val emergencyStore = PreferenceDataStoreFactory.create(
+            scope = CoroutineScope(Dispatchers.IO + emergencyJob),
+            produceFile = { File(temporary.root, "short-bound.preferences_pb") },
+        )
+        var elapsed = 1_000L
+        var reads = 0
+        var crossBoundary = false
+        val initial = at("2026-11-02T08:50")
+        val shortened = at("2026-11-02T08:59:00")
+        val coordinator = TrustedEmergencyCoordinator(
+            opened.repository, emergencyStore,
+            { if (crossBoundary && ++reads > 2) shortened else initial },
+            { OverrideClock(elapsed, 1) }, Mutex(),
+        )
+        coordinator.save(policy())
+        coordinator.request()
+        elapsed = 61_000
+        coordinator.confirm()
+        val engine = RestrictionEngine(coordinator)
+        crossBoundary = true
+        val first = engine.evaluate(instagram) as RestrictionDecision.Allowed
+        assertEquals(121_000L, first.grant!!.unlockUntilElapsedMillis)
+        crossBoundary = false
+        val afterRollback = engine.evaluate(instagram) as RestrictionDecision.Allowed
+        assertEquals(121_000L, afterRollback.grant!!.unlockUntilElapsedMillis)
+    }
     private val youtube = "com.google.android.youtube"
     private val reddit = "com.reddit.frontpage"
     private fun policy(
