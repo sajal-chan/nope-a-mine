@@ -20,7 +20,9 @@ class ForegroundGate(private val surface: BlockingSurface) {
         is RestrictionDecision.UnknownForeground -> false
         is RestrictionDecision.Blocked -> {
             val previous = displayedBlock
-            if (previous?.packageName == decision.packageName && previous.session.window == decision.session.window) {
+            if (previous?.packageName == decision.packageName && previous.session.window == decision.session.window &&
+                previous.session.identity == decision.session.identity && previous.version == decision.version &&
+                sameEmergencyPresentation(previous, decision)) {
                 true
             } else if (surface.show(decision)) {
                 displayedBlock = decision
@@ -31,6 +33,13 @@ class ForegroundGate(private val surface: BlockingSurface) {
             }
         }
     }
+
+    private fun sameEmergencyPresentation(previous: RestrictionDecision.Blocked, next: RestrictionDecision.Blocked): Boolean =
+        previous.emergency?.phase == next.emergency?.phase &&
+            previous.emergency?.used == next.emergency?.used &&
+            previous.emergency?.bootCount == next.emergency?.bootCount &&
+            previous.emergency?.readyAtElapsedMillis == next.emergency?.readyAtElapsedMillis &&
+            previous.waitSeconds == next.waitSeconds
 
     fun close() {
         if (isBlocking) surface.hide()

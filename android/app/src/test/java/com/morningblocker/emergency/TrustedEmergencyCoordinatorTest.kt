@@ -450,6 +450,22 @@ class TrustedEmergencyCoordinatorTest {
         }
     }
 
+    @Test fun `old overlay request cannot restart a cancelled newer request`() = runBlocking {
+        val files = Fixture()
+        try {
+            val coordinator = files.coordinator()
+            coordinator.save(files.instagram)
+            val observed = coordinator.enforcementSnapshot()
+            coordinator.request()
+            coordinator.cancel()
+            try {
+                coordinator.overlayRuntime(RuntimeCommand.REQUEST, observed.emergency!!, observed.version, { true }) { true to null }
+                fail("A stale request must not restart the wait")
+            } catch (_: InvalidEmergencyTransitionException) { }
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+        } finally { files.close() }
+    }
+
     private inner class Fixture {
         private var job = SupervisorJob()
         private val lock = Mutex()
