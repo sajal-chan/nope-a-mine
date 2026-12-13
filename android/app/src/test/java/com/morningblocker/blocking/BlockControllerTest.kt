@@ -1,6 +1,7 @@
 package com.morningblocker.blocking
 
 import android.app.Application
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
@@ -8,6 +9,11 @@ import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
 import com.morningblocker.storage.BlockingPolicy
 import com.morningblocker.R
+import com.morningblocker.emergency.EmergencyPhase
+import com.morningblocker.emergency.EmergencyState
+import com.morningblocker.emergency.EnforcementVersion
+import com.morningblocker.emergency.OverrideClock
+import com.morningblocker.emergency.RuntimeCommand
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
@@ -104,6 +110,94 @@ class BlockControllerTest {
             controller.show(block())
             controller.overlay!!.findViewWithTag<Button>("settings").performClick()
             assertEquals(1, settings)
+        } finally { controller.hide() }
+    }
+
+    private fun emergencyBlock(state: EmergencyState, elapsed: Long) = block().copy(
+        version = EnforcementVersion(), emergency = state, emergencyClock = OverrideClock(elapsed, state.bootCount),
+    )
+
+    @Test fun `unused blocked session offers emergency access without leaving the surface`() {
+        val controller = BlockController(RuntimeEnvironment.getApplication(), { true }, {})
+        try {
+            controller.show(emergencyBlock(EmergencyState("session", 1, 0), 0))
+            val request = controller.overlay!!.findViewWithTag<Button>("emergency-request")
+            assertEquals(View.VISIBLE, request.visibility)
+            assertTrue(request.isEnabled)
+        } finally { controller.hide() }
+    }
+
+    @Test fun `late command response cannot restore an older phase`() {
+        val initial = EmergencyState("session", 1, 0)
+        val waiting = initial.copy(phase = EmergencyPhase.WAITING, readyAtElapsedMillis = 60_000)
+        var finish: ((Result<Unit>) -> Unit)? = null
+        val controller = BlockController(RuntimeEnvironment.getApplication(), { true }, {}) { _, _, _, _, done ->
+            finish = done
+        }
+        try {
+            controller.show(emergencyBlock(initial, 0))
+            controller.overlay!!.findViewWithTag<Button>("emergency-request").performClick()
+            controller.show(emergencyBlock(waiting, 1))
+            finish!!(Result.success(Unit))
+            assertEquals(View.GONE, controller.overlay!!.findViewWithTag<Button>("emergency-request").visibility)
+            assertEquals(View.VISIBLE, controller.overlay!!.findViewWithTag<Button>("emergency-cancel").visibility)
+        } finally { controller.hide() }
+    }
+
+    @Test fun `native wait requires confirmation and cancellation remains available after reopening`() {
+        val initial = EmergencyState("session", 1, 0)
+        val waiting = initial.copy(phase = EmergencyPhase.WAITING, readyAtElapsedMillis = 60_000)
+        val ready = waiting.copy(lastElapsedMillis = 60_000, phase = EmergencyPhase.READY_TO_UNLOCK)
+        val commands = mutableListOf<RuntimeCommand>()
+        val controller = BlockController(RuntimeEnvironment.getApplication(), { true }, {}) { command, _, _, _, done ->
+            commands += command
+            done(Result.success(Unit))
+        }
+        try {
+            controller.show(emergencyBlock(initial, 0))
+            controller.overlay!!.findViewWithTag<Button>("emergency-request").performClick()
+            assertEquals(listOf(RuntimeCommand.REQUEST), commands)
+            controller.hide()
+            controller.show(emergencyBlock(waiting, 59_000))
+            assertEquals(View.GONE, controller.overlay!!.findViewWithTag<Button>("emergency-confirm").visibility)
+            assertTrue(controller.overlay!!.findViewWithTag<TextView>("emergency-status").text.contains("1"))
+            controller.overlay!!.findViewWithTag<Button>("emergency-cancel").performClick()
+            assertEquals(RuntimeCommand.CANCEL, commands.last())
+            controller.show(emergencyBlock(ready, 60_000))
+            assertEquals(2, commands.size)
+            controller.overlay!!.findViewWithTag<Button>("emergency-confirm").performClick()
+            assertEquals(RuntimeCommand.CONFIRM, commands.last())
+            assertNotNull(controller.overlay)
+            val used = initial.copy(lastElapsedMillis = 360_000, used = true)
+            controller.show(emergencyBlock(used, 360_000))
+            assertEquals(View.GONE, controller.overlay!!.findViewWithTag<Button>("emergency-request").visibility)
+            assertTrue(controller.overlay!!.findViewWithTag<TextView>("emergency-status").text.contains("already been used"))
+        } finally { controller.hide() }
+    }
+
+    @Test fun `duplicate taps and failed action keep interception and show an error`() {
+        val initial = EmergencyState("session", 1, 0)
+        var calls = 0
+        var finish: ((Result<Unit>) -> Unit)? = null
+        var visible: (() -> Boolean)? = null
+        val controller = BlockController(RuntimeEnvironment.getApplication(), { true }, {}) { _, _, _, guard, done ->
+            calls++
+            visible = guard
+            finish = done
+        }
+        try {
+            controller.show(emergencyBlock(initial, 0))
+            val button = controller.overlay!!.findViewWithTag<Button>("emergency-request")
+            button.performClick()
+            button.performClick()
+            assertEquals(1, calls)
+            finish!!(Result.failure(IllegalStateException()))
+            assertTrue(controller.overlay!!.findViewWithTag<TextView>("emergency-status").text.contains("failed"))
+            assertNotNull(controller.overlay)
+            button.performClick()
+            controller.overlay!!.findViewWithTag<Button>("settings").performClick()
+            assertFalse(visible!!())
+            assertNotNull(controller.overlay)
         } finally { controller.hide() }
     }
 }

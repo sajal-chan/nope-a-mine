@@ -34,9 +34,9 @@ class EmergencyRepository private constructor(
     suspend fun cancel(): EmergencyState = requireNotNull(execute(Command.CANCEL))
 
     internal suspend fun trustedStatus(): EmergencyState? = execute(Command.STATUS)
-    internal suspend fun trustedRequest(guard: () -> Unit = {}): EmergencyState? = execute(Command.REQUEST, guard)
-    internal suspend fun trustedConfirm(guard: () -> Unit = {}): EmergencyState? = execute(Command.CONFIRM, guard)
-    internal suspend fun trustedCancel(guard: () -> Unit = {}): EmergencyState? = execute(Command.CANCEL, guard)
+    internal suspend fun trustedRequest(guard: (EmergencySample, EmergencyState) -> Unit = { _, _ -> }): EmergencyState? = execute(Command.REQUEST, guard)
+    internal suspend fun trustedConfirm(guard: (EmergencySample, EmergencyState) -> Unit = { _, _ -> }): EmergencyState? = execute(Command.CONFIRM, guard)
+    internal suspend fun trustedCancel(guard: (EmergencySample, EmergencyState) -> Unit = { _, _ -> }): EmergencyState? = execute(Command.CANCEL, guard)
 
     /** Persist a stricter context observed after a bridge operation's store transaction. */
     internal suspend fun reconcileObserved(observed: EmergencySample): EmergencyState? {
@@ -57,14 +57,13 @@ class EmergencyRepository private constructor(
     private enum class Command { STATUS, REQUEST, CONFIRM, CANCEL }
     private data class Record(val state: EmergencyState?, val usedSessions: Set<String>)
 
-    private suspend fun execute(command: Command, commandGuard: () -> Unit = {}): EmergencyState? {
+    private suspend fun execute(command: Command, commandGuard: (EmergencySample, EmergencyState) -> Unit = { _, _ -> }): EmergencyState? {
         var currentCommand = command
         repeat(4) {
             var rejection: IllegalStateException? = null
             val updated = store.edit { preferences ->
                 val record = decode(preferences)
                 val current = sample.read()
-                if (currentCommand != Command.STATUS) commandGuard()
                 val sessionId = current.sessionId ?: record.state?.sessionId
                 if (sessionId == null) {
                     if (currentCommand != Command.STATUS && currentCommand != Command.CANCEL) {
@@ -82,6 +81,7 @@ class EmergencyRepository private constructor(
                         used = sessionId in record.usedSessions,
                     )
                 val recovered = EmergencyAccess.advance(saved, effective)
+                if (currentCommand != Command.STATUS) commandGuard(current, recovered)
                 rejection = null
                 val next = try {
                     when (currentCommand) {

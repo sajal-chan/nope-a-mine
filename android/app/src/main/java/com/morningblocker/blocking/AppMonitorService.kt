@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import com.morningblocker.emergency.AndroidOverrideClock
 import com.morningblocker.emergency.EnforcementVersion
+import com.morningblocker.emergency.RuntimeCommand
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.enforcementVersion
 import com.morningblocker.emergency.trustedEmergencyCoordinator
@@ -29,7 +30,8 @@ open class AppMonitorService : AccessibilityService() {
         override fun dispatch(context: CoroutineContext, block: Runnable) { handler.post(block) }
     }
     private val overrideClock by lazy { AndroidOverrideClock(this) }
-    private val engine by lazy { RestrictionEngine(createEmergencyCoordinator()) }
+    private val coordinator by lazy { createEmergencyCoordinator() }
+    private val engine by lazy { RestrictionEngine(coordinator) }
     private var scope: CoroutineScope? = null
     private var evaluationJob: Job? = null
     private var generation = 0
@@ -78,6 +80,30 @@ open class AppMonitorService : AccessibilityService() {
             } catch (error: RuntimeException) {
                 EnforcementStatus.error = "Cannot open accessibility settings. Open Android Settings manually."
                 Log.e("MorningBlocker", "Cannot open accessibility settings", error)
+            }
+        },
+        { command, expected, version, visible, complete ->
+            val activeScope = scope
+            if (activeScope == null) {
+                complete(Result.failure(IllegalStateException("Accessibility service disconnected")))
+            } else {
+                activeScope.launch {
+                    val result = try {
+                        withContext(policyDispatcher()) {
+                            coordinator.overlayRuntime(command, expected, version, visible) {
+                                if (!EnforcementStatus.connected) false to "Accessibility service disconnected"
+                                else EnforcementStatus.error?.let { false to it } ?: (true to null)
+                            }
+                        }
+                        Result.success(Unit)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    }
+                    complete(result)
+                    refreshForeground()
+                }
             }
         },
     )

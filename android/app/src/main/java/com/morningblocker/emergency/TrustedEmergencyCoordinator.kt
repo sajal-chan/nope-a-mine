@@ -89,12 +89,37 @@ class TrustedEmergencyCoordinator internal constructor(
         requireNotNull(lastEnforcementSample).copy(emergency = state)
     }
 
-    suspend fun runtime(command: RuntimeCommand, availability: () -> Pair<Boolean, String?>): RuntimeSnapshot = lock.withLock {
-        val availabilityGuard = {
-            val status = availability()
-            if (!status.first) throw EnforcementUnavailableException(status.second ?: "Enforcement unavailable")
+    suspend fun runtime(command: RuntimeCommand, availability: () -> Pair<Boolean, String?>): RuntimeSnapshot =
+        runtimeInternal(command, availability, null, null, { true })
+
+    internal suspend fun overlayRuntime(
+        command: RuntimeCommand,
+        expected: EmergencyState,
+        version: EnforcementVersion,
+        visible: () -> Boolean,
+        availability: () -> Pair<Boolean, String?>,
+    ): RuntimeSnapshot = runtimeInternal(command, availability, expected, version, visible)
+
+    private suspend fun runtimeInternal(
+        command: RuntimeCommand,
+        availability: () -> Pair<Boolean, String?>,
+        expected: EmergencyState?,
+        expectedVersion: EnforcementVersion?,
+        visible: () -> Boolean,
+    ): RuntimeSnapshot = lock.withLock {
+        if (expectedVersion != null && expectedVersion != enforcementVersion())
+            throw InvalidEmergencyTransitionException("Emergency action is no longer current")
+        val requireAvailable = {
+            val (available, reason) = availability()
+            if (!available) throw EnforcementUnavailableException(reason ?: "Enforcement unavailable")
         }
-        if (command != RuntimeCommand.STATUS) availabilityGuard()
+        val availabilityGuard = { sample: EmergencySample, recovered: EmergencyState ->
+            if (!visible() || (expected != null && !matchesOverlayAction(command, expected, sample, recovered))) {
+                throw InvalidEmergencyTransitionException("Emergency action is no longer current")
+            }
+            requireAvailable()
+        }
+        if (command != RuntimeCommand.STATUS) requireAvailable()
         var state = when (command) {
             RuntimeCommand.STATUS -> emergency.trustedStatus()
             RuntimeCommand.REQUEST -> { advanceEnforcementRevision(); emergency.trustedRequest(availabilityGuard) }
@@ -159,6 +184,24 @@ class TrustedEmergencyCoordinator internal constructor(
             canConfirm = allowed && phase == EmergencyPhase.READY_TO_UNLOCK && !used,
             canCancel = allowed && (phase == EmergencyPhase.WAITING || phase == EmergencyPhase.READY_TO_UNLOCK),
         )
+    }
+
+    private fun matchesOverlayAction(
+        command: RuntimeCommand,
+        expected: EmergencyState,
+        sample: EmergencySample,
+        recovered: EmergencyState,
+    ): Boolean {
+        if (sample.sessionId != expected.sessionId || sample.clock.bootCount != expected.bootCount ||
+            recovered.used != expected.used || recovered.readyAtElapsedMillis != expected.readyAtElapsedMillis) {
+            return false
+        }
+        return when (command) {
+            RuntimeCommand.STATUS -> true
+            RuntimeCommand.REQUEST -> recovered.phase == EmergencyPhase.BLOCKING
+            RuntimeCommand.CONFIRM -> recovered.phase == EmergencyPhase.READY_TO_UNLOCK
+            RuntimeCommand.CANCEL -> recovered.phase == EmergencyPhase.WAITING || recovered.phase == EmergencyPhase.READY_TO_UNLOCK
+        }
     }
 
     private suspend fun sample(): EmergencySample {

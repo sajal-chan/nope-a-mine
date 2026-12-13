@@ -356,3 +356,15 @@ Cases covered by the bridge tests include the four command signatures without Ja
 **Green:** `gradlew.bat :app:testDebugUnitTest` with the `TrustedEmergencyCoordinatorTest`, `EmergencyRepositoryTest` and `PolicyRepositoryTest` filters passed. The coordinator now refreshes after emergency persistence, saves observed phase, boot or deadline changes and verifies the resulting state before returning. The next-session calculation checks the frozen policy on dates it still controls and the editable policy from its effective date.
 
 **Full verification:** `gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a` passed again with 274 native tests across 20 suites and zero failures, errors or skips. The review repairs change Android code only. ADB showed no connected device and physical validation remains pending.
+
+## Native emergency controls on the blocking screen (2026-12-13)
+
+Cases selected before implementation include request, the 60-second wait, explicit confirmation, cancel and re-request, reopening while a timer is pending, completed usage, command failures and navigation away from the overlay.
+
+The initial `gradlew.bat :app:testDebugUnitTest --tests 'com.morningblocker.blocking.BlockControllerTest'` run failed the new emergency-request button assertion. The individual `ScheduledForegroundGateTest.changed native decision refreshes a still visible surface` filter also failed as expected because the existing gate skipped presentation for the already visible app and window.
+
+The targeted `BlockControllerTest` and `ScheduledForegroundGateTest` suites passed all 17 tests after the surface began rendering the native emergency state on the existing overlay.
+
+The targeted `BlockControllerTest.late command response cannot restore an older phase` case failed before the overlay switched to rendering its latest decision on command completion. The `TrustedEmergencyCoordinatorTest.old overlay request cannot restart a cancelled newer request` case failed before commands were bound to the visible enforcement revision. Both passed with the fixes. The real-store `ScheduledAppMonitorServiceTest.native overlay requests waits and confirms through the live service` test passed after exercising the actual overlay button callbacks, the 59-second and 60-second boundaries, and dismissal only after explicit confirmation.
+
+The first full build exposed a Kotlin receiver-name collision in the navigation callbacks. After moving invalidation into the controller and refactoring countdown presentation, `gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a` passed with 281 tests across 20 suites, zero failures, errors or skips, using Node 22.23.4, JDK 17 and SDK 36. All 35 current-checkout Jest tests passed with `--runInBand --watchman=false --roots __tests__`. Typecheck and lint scoped to exclude local worktree, Serena and generated build files passed. ADB listed no connected devices. Physical validation remains pending.

@@ -3,6 +3,7 @@ package com.morningblocker.blocking
 import com.morningblocker.emergency.policyEmergencyLock
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.EmergencyPhase
+import com.morningblocker.emergency.EmergencyState
 import com.morningblocker.emergency.EnforcementVersion
 import com.morningblocker.emergency.OverrideClock
 import kotlinx.coroutines.sync.withLock
@@ -25,7 +26,16 @@ sealed interface RestrictionDecision {
         val packageName: String,
         val session: RestrictionSession,
         override val version: EnforcementVersion? = null,
-    ) : RestrictionDecision
+        val emergency: EmergencyState? = null,
+        val emergencyClock: OverrideClock? = null,
+    ) : RestrictionDecision {
+        internal val waitSeconds: Long
+            get() {
+                val readyAt = emergency?.readyAtElapsedMillis ?: return 0
+                val elapsed = emergencyClock?.elapsedRealtimeMillis ?: return 0
+                return ((readyAt - elapsed).coerceAtLeast(0) + 999) / 1000
+            }
+    }
     data class UnknownForeground(
         val session: RestrictionSession,
         override val version: EnforcementVersion? = null,
@@ -71,7 +81,7 @@ class RestrictionEngine private constructor(
             return RestrictionDecision.Allowed(session, EmergencyGrant(snapshot.clock, deadline), version)
         }
         return if (packageName in session.policy.blockedPackages) {
-            RestrictionDecision.Blocked(packageName, session, version)
+            RestrictionDecision.Blocked(packageName, session, version, state, snapshot?.clock)
         } else {
             RestrictionDecision.Allowed(session, version = version)
         }

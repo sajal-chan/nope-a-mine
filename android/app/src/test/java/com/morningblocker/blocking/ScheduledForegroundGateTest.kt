@@ -103,4 +103,11 @@ class ScheduledForegroundGateTest {
         assertFalse(gate.isBlocking)
         assertEquals(1, surface.hides)
     }
-}
+    @Test fun `changed native decision refreshes a still visible surface`() {
+        val surface = Surface()
+        val gate = ForegroundGate(surface)
+        gate.applyDecision(block())
+        gate.applyDecision(block().copy(version = com.morningblocker.emergency.EnforcementVersion(1, 0)))
+        assertEquals(2, surface.blocks.size)
+        assertEquals(0, surface.hides)
+    }}

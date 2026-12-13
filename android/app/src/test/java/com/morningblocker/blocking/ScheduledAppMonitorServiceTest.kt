@@ -5,9 +5,12 @@ import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
+import android.widget.Button
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.morningblocker.emergency.AndroidOverrideClock
+import com.morningblocker.emergency.EmergencyPhase
 import com.morningblocker.emergency.OverrideClock
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.advanceFrozenSessionRevision
@@ -82,6 +85,8 @@ class ScheduledAppMonitorServiceTest {
         var hold: CompletableDeferred<Unit>? = null
         var ignoreCancellation = false
         var displayed: RestrictionDecision.Blocked? = null
+        var useRealSurface = false
+        var realSurface: BlockController? = null
 
         override fun readClock(): ClockReading {
             if (clockFails) throw IllegalStateException("Clock unavailable")
@@ -125,14 +130,17 @@ class ScheduledAppMonitorServiceTest {
                 else -> RestrictionDecision.Allowed(session)
             }
         }
-        override fun createSurface(): BlockingSurface = object : BlockingSurface {
-            override fun show(block: RestrictionDecision.Blocked): Boolean {
-                check(Looper.myLooper() == Looper.getMainLooper()) { "Overlay must be presented on main" }
-                displayed = block
-                shows++
-                return presentationSucceeds
+        override fun createSurface(): BlockingSurface {
+            if (useRealSurface) return super.createSurface().also { realSurface = it as BlockController }
+            return object : BlockingSurface {
+                override fun show(block: RestrictionDecision.Blocked): Boolean {
+                    check(Looper.myLooper() == Looper.getMainLooper()) { "Overlay must be presented on main" }
+                    displayed = block
+                    shows++
+                    return presentationSucceeds
+                }
+                override fun hide() { hides++ }
             }
-            override fun hide() { hides++ }
         }
     }
 
@@ -613,6 +621,29 @@ class ScheduledAppMonitorServiceTest {
         val status = runBlocking { requireNotNull(coordinator.status()) }
         assertTrue(status.used)
         assertNull(status.unlockUntilElapsedMillis)
+    }
+
+    @Test fun `native overlay requests waits and confirms through the live service`() = withService { service ->
+        service.useRealPolicy = true
+        service.useRealSurface = true
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking { service.coordinator().save(BlockingPolicy(schedule, service.selected)) }
+        service.onServiceConnected()
+        awaitResult { service.realSurface?.overlay != null }
+        val surface = service.realSurface!!
+        surface.overlay!!.findViewWithTag<Button>("emergency-request").performClick()
+        awaitResult { runBlocking { service.coordinator().phase() } == EmergencyPhase.WAITING }
+        awaitResult { surface.overlay?.findViewWithTag<Button>("emergency-cancel")?.visibility == View.VISIBLE }
+        assertTrue(EnforcementStatus.blocking)
+        advance(59_000)
+        assertEquals(View.GONE, surface.overlay!!.findViewWithTag<Button>("emergency-confirm").visibility)
+        advance(1_000)
+        awaitResult { surface.overlay?.findViewWithTag<Button>("emergency-confirm")?.visibility == View.VISIBLE }
+        assertTrue(EnforcementStatus.blocking)
+        surface.overlay!!.findViewWithTag<Button>("emergency-confirm").performClick()
+        awaitResult { !EnforcementStatus.blocking }
+        assertNull(surface.overlay)
+        assertEquals(EmergencyPhase.OVERRIDE_ACTIVE, runBlocking { service.coordinator().phase() })
     }
 
     private fun event(service: Service) {
