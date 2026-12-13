@@ -41,6 +41,122 @@ import org.robolectric.annotation.Config
 class TrustedEmergencyCoordinatorTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun `enforcement recovery clears a wait when the window ends during persistence`() = runBlocking {
+        val files = Fixture()
+        try {
+            val barrier = PolicyBarrier(files.emergency)
+            val coordinator = files.coordinator(emergencyStore = barrier)
+            coordinator.save(files.instagram)
+            coordinator.request()
+            barrier.pauseNextRead = true
+            withTimeout(10_000) {
+                val result = async { coordinator.enforcementSnapshot() }
+                barrier.entered.await()
+                files.moveWall("2026-12-07T08:00:00Z")
+                barrier.release.complete(Unit)
+                val snapshot = result.await()
+                assertNull(snapshot.session)
+                assertEquals(EmergencyPhase.INACTIVE, snapshot.emergency?.phase)
+            }
+            files.moveWall("2026-12-07T06:01:00Z")
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+        } finally { files.close() }
+    }
+
+    @Test fun `reopening stores preserves every emergency phase and fixed deadlines`() = runBlocking {
+        val files = Fixture()
+        try {
+            var coordinator = files.coordinator()
+            coordinator.save(files.instagram)
+            files.reopen()
+            coordinator = files.coordinator()
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+            val waiting = requireNotNull(coordinator.request())
+            files.reopen()
+            coordinator = files.coordinator()
+            assertEquals(waiting.readyAtElapsedMillis, coordinator.status()?.readyAtElapsedMillis)
+            files.elapsed += 60_000
+            files.reopen()
+            coordinator = files.coordinator()
+            assertEquals(EmergencyPhase.READY_TO_UNLOCK, coordinator.phase())
+            val active = requireNotNull(coordinator.confirm())
+            files.elapsed += 1_000
+            files.reopen()
+            coordinator = files.coordinator()
+            assertEquals(active.unlockUntilElapsedMillis, coordinator.status()?.unlockUntilElapsedMillis)
+            assertTrue(requireNotNull(coordinator.status()).used)
+        } finally { files.close() }
+    }
+
+    @Test fun `new boot clears pending and active access while retaining completed use until next session`() = runBlocking {
+        val files = Fixture()
+        try {
+            var coordinator = files.coordinator()
+            coordinator.save(files.instagram)
+            coordinator.request()
+            files.boot++
+            files.elapsed = 100
+            files.reopen()
+            coordinator = files.coordinator()
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+            coordinator.request()
+            files.elapsed += 60_000
+            coordinator.confirm()
+            files.boot++
+            files.elapsed = 100
+            files.reopen()
+            coordinator = files.coordinator()
+            val recovered = requireNotNull(coordinator.status())
+            assertEquals(EmergencyPhase.BLOCKING, recovered.phase)
+            assertTrue(recovered.used)
+            assertNull(recovered.unlockUntilElapsedMillis)
+            files.moveWall("2026-12-08T06:01:00Z")
+            assertFalse(requireNotNull(coordinator.status()).used)
+        } finally { files.close() }
+    }
+
+    @Test fun `zone change exits and reenters frozen window without reviving pending access`() = runBlocking {
+        val files = Fixture()
+        try {
+            val coordinator = files.coordinator()
+            coordinator.save(files.instagram)
+            coordinator.request()
+            files.zone = ZoneOffset.ofHours(3)
+            assertEquals(EmergencyPhase.INACTIVE, coordinator.enforcementSnapshot().emergency?.phase)
+            files.zone = ZoneOffset.UTC
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.enforcementSnapshot().emergency?.phase)
+        } finally { files.close() }
+    }
+
+    @Test fun `witness survives storage failure and stale witness cannot clear a later session`() = runBlocking {
+        val files = Fixture()
+        try {
+            var fail = false
+            val store = object : DataStore<Preferences> {
+                override val data = files.emergency.data
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                    if (fail) throw IOException("unavailable")
+                    return files.emergency.updateData(transform)
+                }
+            }
+            val coordinator = files.coordinator(emergencyStore = store)
+            coordinator.save(files.instagram)
+            coordinator.request()
+            val snapshot = coordinator.enforcementSnapshot()
+            witnessSessionExit(requireNotNull(snapshot.session), snapshot.version)
+            fail = true
+            expectFailure<IOException> { coordinator.status() }
+            fail = false
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+            val old = coordinator.enforcementSnapshot()
+            witnessSessionExit(requireNotNull(old.session), old.version)
+            advanceFrozenSessionRevision()
+            files.moveWall("2026-12-08T06:01:00Z")
+            coordinator.request()
+            assertEquals(EmergencyPhase.WAITING, coordinator.phase())
+        } finally { files.close() }
+    }
+
     @Test fun `runtime status refreshes readiness after emergency persistence suspends`() = runBlocking {
         val files = Fixture()
         try {
@@ -475,13 +591,15 @@ class TrustedEmergencyCoordinatorTest {
             private set
         private var wall = reading("2026-12-07T06:01:00Z")
         var elapsed = 1_000L
+        var boot = 7
+        var zone = ZoneOffset.UTC
         val instagram = BlockingPolicy(
             MorningSchedule(LocalTime.of(6, 0), LocalTime.of(8, 0), DayOfWeek.values().toSet()),
             setOf("com.instagram.android"),
         )
 
         fun coordinator(policyStore: DataStore<Preferences> = policy, emergencyStore: DataStore<Preferences> = emergency) = TrustedEmergencyCoordinator(
-            PolicyRepository(policyStore), emergencyStore, { wall }, { OverrideClock(elapsed, 7) }, lock,
+            PolicyRepository(policyStore), emergencyStore, { wall.copy(zone = zone) }, { OverrideClock(elapsed, boot) }, lock,
         )
 
         fun moveWall(instant: String) {

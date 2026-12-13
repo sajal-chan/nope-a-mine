@@ -2,7 +2,7 @@
 
 ## Current scope
 
-EmergencyAccess is a pure Kotlin state machine. EmergencyRepository persists its transitions using Preferences DataStore, and the native restriction engine uses the recovered state to enforce confirmed grants. The Android service can resume blocking a selected app while it stays foreground and React Native is closed. Emergency controls in the bridge and blocking surface are later tasks. The existing scheduling APK predates this integration.
+EmergencyAccess is a pure Kotlin state machine. EmergencyRepository persists its transitions using Preferences DataStore, and the native restriction engine uses the recovered state to enforce confirmed grants. The Android blocking screen provides request, cancel and confirmation controls through the native coordinator. The Android service reevaluates access while selected apps stay foreground and React Native is closed. The standalone `1.1-scheduling` APK predates this integration.
 
 ## Inputs and state
 
@@ -57,4 +57,4 @@ The native trusted coordinator serializes schedule configuration, restriction po
 
 The provider samples the monotonic boot clock after policy persistence and before the final wall-clock reading. It evaluates the committed frozen snapshot against the fresh wall time and retries a required session capture up to four times. Inactive operation recovers an existing emergency record using its original session identity and a zero remaining bound. A fresh empty store returns no state and exposes INACTIVE through the coordinator phase. Confirmed active state is rechecked after emergency persistence and may only be recovered through status, never by replaying confirmation. Instability beyond four recovery attempts fails with an IO error.
 
-The two DataStores remain independent transactions. The shared mutex coordinates callers using these native entry points within the process. Cancellation and IO errors propagate, and committed emergency usage remains consumed if a later validation fails. Device testing still needs to confirm callback delivery across sleep, restarts, and manufacturer differences.
+The two DataStores remain independent transactions. The shared mutex coordinates callers using these native entry points within the process. The coordinator resamples after emergency persistence and carries an observed local-window exit into the matching saved session. The exit can be observed in memory before persistence, so process termination in that interval remains a device-recovery case. Cancellation and IO errors propagate, and committed emergency usage remains consumed if a later validation fails. [Native callback and recovery limits](CLOCK_RECOVERY.md)
