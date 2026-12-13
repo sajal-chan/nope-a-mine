@@ -27,7 +27,7 @@ function Permissions({
   return (
     <SetupScreen
       showSchedule={false}
-      onContinue={() => navigation.navigate('Dashboard')}
+      onContinue={() => navigation.popTo('Dashboard')}
     />
   );
 }

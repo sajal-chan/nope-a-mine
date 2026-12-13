@@ -4,6 +4,22 @@ import { act, create, ReactTestRenderer } from 'react-test-renderer';
 import App from '../App';
 import { blocking } from '../src/native/BlockingModule';
 
+let mockNavigationState: { routes: { name: string }[] } | undefined;
+jest.mock('@react-navigation/native', () => {
+  const actual = jest.requireActual('@react-navigation/native');
+  const ReactModule = require('react');
+  return {
+    ...actual,
+    NavigationContainer: (props: object) =>
+      ReactModule.createElement(actual.NavigationContainer, {
+        ...props,
+        onStateChange: (state: typeof mockNavigationState) => {
+          mockNavigationState = state;
+        },
+      }),
+  };
+});
+
 jest.mock('../src/native/BlockingModule', () => ({
   blocking: {
     getStatus: jest.fn(),
@@ -109,4 +125,18 @@ it('keeps an unfinished draft when navigating back until discard is confirmed', 
   expect(input.props.value).toBe('07:00');
   expect(blocking.saveScheduleConfiguration).not.toHaveBeenCalled();
   alert.mockRestore();
+});
+
+it('returns to the existing dashboard across repeated permission visits', async () => {
+  await act(async () => {
+    tree = create(<App />);
+  });
+  await press('Continue to dashboard');
+  for (let i = 0; i < 2; i++) {
+    await press('Accessibility access');
+    await press('Continue to dashboard');
+  }
+  expect(mockNavigationState?.routes.map(route => route.name)).toEqual([
+    'Dashboard',
+  ]);
 });
