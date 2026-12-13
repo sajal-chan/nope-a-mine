@@ -6,6 +6,7 @@ import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.storage.PolicyRepository
 import com.morningblocker.emergency.policyEmergencyLock
 import com.morningblocker.emergency.advanceEnforcementRevision
+import com.morningblocker.emergency.nextRuntimeRevision
 import kotlinx.coroutines.sync.withLock
 
 class ScheduleConfigurationAccess(
@@ -19,7 +20,8 @@ class ScheduleConfigurationAccess(
         val policy = ScheduleConfigurationCodec.decode(input)
         return policyEmergencyLock.withLock {
             advanceEnforcementRevision()
-            ScheduleConfigurationCodec.encode(repository.saveConfiguration(policy, clock()))
+            ScheduleConfigurationCodec.encode(repository.saveConfiguration(policy, clock())) +
+                ("revision" to nextRuntimeRevision())
         }
     }
 }

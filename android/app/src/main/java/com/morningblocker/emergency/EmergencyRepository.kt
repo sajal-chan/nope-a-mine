@@ -16,6 +16,8 @@ internal fun interface EmergencySampleProvider {
     suspend fun read(): EmergencySample
 }
 
+class InvalidEmergencyTransitionException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
 class EmergencyRepository private constructor(
     private val store: DataStore<Preferences>,
     private val sample: EmergencySampleProvider,
@@ -32,24 +34,41 @@ class EmergencyRepository private constructor(
     suspend fun cancel(): EmergencyState = requireNotNull(execute(Command.CANCEL))
 
     internal suspend fun trustedStatus(): EmergencyState? = execute(Command.STATUS)
-    internal suspend fun trustedRequest(): EmergencyState? = execute(Command.REQUEST)
-    internal suspend fun trustedConfirm(): EmergencyState? = execute(Command.CONFIRM)
-    internal suspend fun trustedCancel(): EmergencyState? = execute(Command.CANCEL)
+    internal suspend fun trustedRequest(guard: () -> Unit = {}): EmergencyState? = execute(Command.REQUEST, guard)
+    internal suspend fun trustedConfirm(guard: () -> Unit = {}): EmergencyState? = execute(Command.CONFIRM, guard)
+    internal suspend fun trustedCancel(guard: () -> Unit = {}): EmergencyState? = execute(Command.CANCEL, guard)
+
+    /** Persist a stricter context observed after a bridge operation's store transaction. */
+    internal suspend fun reconcileObserved(observed: EmergencySample): EmergencyState? {
+        val updated = store.edit { preferences ->
+            val record = decode(preferences)
+            val saved = record.state ?: return@edit
+            if (observed.sessionId != null && observed.sessionId != saved.sessionId) return@edit
+            val context = EmergencyContext(
+                saved.sessionId, observed.clock,
+                if (observed.sessionId == saved.sessionId) observed.remainingMillis else 0,
+            )
+            val next = EmergencyAccess.advance(saved, context)
+            encode(preferences, next, record.usedSessions)
+        }
+        return decode(updated).state
+    }
 
     private enum class Command { STATUS, REQUEST, CONFIRM, CANCEL }
     private data class Record(val state: EmergencyState?, val usedSessions: Set<String>)
 
-    private suspend fun execute(command: Command): EmergencyState? {
+    private suspend fun execute(command: Command, commandGuard: () -> Unit = {}): EmergencyState? {
         var currentCommand = command
         repeat(4) {
             var rejection: IllegalStateException? = null
             val updated = store.edit { preferences ->
                 val record = decode(preferences)
                 val current = sample.read()
+                if (currentCommand != Command.STATUS) commandGuard()
                 val sessionId = current.sessionId ?: record.state?.sessionId
                 if (sessionId == null) {
                     if (currentCommand != Command.STATUS && currentCommand != Command.CANCEL) {
-                        rejection = IllegalStateException("No active morning restriction")
+                        rejection = InvalidEmergencyTransitionException("No active morning restriction")
                     }
                     return@edit
                 }
@@ -72,7 +91,7 @@ class EmergencyRepository private constructor(
                         Command.CANCEL -> EmergencyAccess.cancel(recovered, effective)
                     }
                 } catch (error: IllegalStateException) {
-                    rejection = error
+                    rejection = InvalidEmergencyTransitionException(error.message ?: "Invalid emergency transition", error)
                     recovered
                 }
                 val used = if (next.used) record.usedSessions + next.sessionId else record.usedSessions

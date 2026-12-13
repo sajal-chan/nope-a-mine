@@ -62,7 +62,7 @@ class PolicyRepository(
         return PolicyConfiguration(
             state.policy, active,
             if (state.policy == null) null else state.effectiveFrom.takeUnless { it == LocalDate.MIN } ?: local.toLocalDate(),
-            state.policy != null && state.effectiveFrom.isAfter(local.toLocalDate()),
+            state.policy != null && state.effectiveFrom.isAfter(local.toLocalDate()), frozen,
         )
     }
 
