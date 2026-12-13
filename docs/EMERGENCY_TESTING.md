@@ -1,5 +1,15 @@
 # Emergency access phone verification
 
+## Identified test build
+
+- Source commit `1a59780f1c2fc0a58961424af00e0d71e1e809f7`.
+- Package `com.morningblocker`, version `1.2-emergency`, version code 3, ARM64, minimum SDK 24 and target SDK 36.
+- Local file `android/app/build/outputs/apk/release/morning-blocker-1.2-emergency-arm64.apk` in the primary checkout. It contains `assets/index.android.bundle` and can be installed without Metro.
+- Size 18,286,046 bytes. SHA-256 `6f66b5f7318d8e160519450206a99977144f44d668942c9ac9c150b96d3370f2`.
+- APK Signature Scheme v2 verified. Local-test certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c` matches the prior scheduling APK. [APK signature verification](https://developer.android.com/tools/apksigner)
+
+ADB listed no connected device while the build was prepared. Physical results are pending.
+
 ## Install and record the starting state
 
 1. Record the APK version and SHA-256, phone model, Android version, manufacturer software version, and versions of each installed target. Mark any unavailable target as unrun.
