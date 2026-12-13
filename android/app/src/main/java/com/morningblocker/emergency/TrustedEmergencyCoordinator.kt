@@ -20,6 +20,11 @@ internal val policyEmergencyLock = Mutex()
 data class EnforcementVersion(val revision: Long = 0, val sessionRevision: Long = 0)
 
 private val policyEmergencyVersion = AtomicReference(EnforcementVersion())
+private val witnessedExits = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, Long>>()
+internal fun witnessSessionExit(session: RestrictionSession, version: EnforcementVersion) {
+    witnessedExits.add(session.identity to version.sessionRevision)
+    advanceEnforcementRevision()
+}
 private var runtimeRevision = java.math.BigInteger.ZERO
 @Synchronized internal fun nextRuntimeRevision(): String {
     runtimeRevision = runtimeRevision.add(java.math.BigInteger.ONE)
@@ -78,14 +83,15 @@ class TrustedEmergencyCoordinator internal constructor(
     suspend fun save(policy: BlockingPolicy): PolicyConfiguration =
         lock.withLock { advanceEnforcementRevision(); this.policy.saveConfiguration(policy, wallClock()) }
 
-    suspend fun status(): EmergencyState? = lock.withLock { emergency.trustedStatus() }
+    suspend fun status(): EmergencyState? = lock.withLock { drainWitnessedExits(); emergency.trustedStatus() }
     suspend fun phase(): EmergencyPhase = status()?.phase ?: EmergencyPhase.INACTIVE
-    suspend fun request(): EmergencyState? = lock.withLock { advanceEnforcementRevision(); emergency.trustedRequest() }
-    suspend fun confirm(): EmergencyState? = lock.withLock { advanceEnforcementRevision(); emergency.trustedConfirm() }
-    suspend fun cancel(): EmergencyState? = lock.withLock { advanceEnforcementRevision(); emergency.trustedCancel() }
+    suspend fun request(): EmergencyState? = lock.withLock { drainWitnessedExits(); advanceEnforcementRevision(); emergency.trustedRequest() }
+    suspend fun confirm(): EmergencyState? = lock.withLock { drainWitnessedExits(); advanceEnforcementRevision(); emergency.trustedConfirm() }
+    suspend fun cancel(): EmergencyState? = lock.withLock { drainWitnessedExits(); advanceEnforcementRevision(); emergency.trustedCancel() }
 
     suspend fun enforcementSnapshot(): EmergencyEnforcementSnapshot = lock.withLock {
-        val state = emergency.trustedStatus()
+        drainWitnessedExits()
+        val state = reconcileAfterIo(emergency.trustedStatus())
         requireNotNull(lastEnforcementSample).copy(emergency = state)
     }
 
@@ -107,6 +113,7 @@ class TrustedEmergencyCoordinator internal constructor(
         expectedVersion: EnforcementVersion?,
         visible: () -> Boolean,
     ): RuntimeSnapshot = lock.withLock {
+        drainWitnessedExits()
         if (expectedVersion != null && expectedVersion != enforcementVersion())
             throw InvalidEmergencyTransitionException("Emergency action is no longer current")
         val requireAvailable = {
@@ -120,35 +127,12 @@ class TrustedEmergencyCoordinator internal constructor(
             requireAvailable()
         }
         if (command != RuntimeCommand.STATUS) requireAvailable()
-        var state = when (command) {
+        val state = reconcileAfterIo(when (command) {
             RuntimeCommand.STATUS -> emergency.trustedStatus()
             RuntimeCommand.REQUEST -> { advanceEnforcementRevision(); emergency.trustedRequest(availabilityGuard) }
             RuntimeCommand.CONFIRM -> { advanceEnforcementRevision(); emergency.trustedConfirm(availabilityGuard) }
             RuntimeCommand.CANCEL -> { advanceEnforcementRevision(); emergency.trustedCancel(availabilityGuard) }
-        }
-        // The emergency store can suspend after its sample. Reconcile the returned view
-        // against fresh clocks without replaying a command or extending any deadline.
-        var attempts = 0
-        while (true) {
-            val fresh = sample()
-            if (fresh.sessionId != null && state?.sessionId != fresh.sessionId) {
-                if (++attempts > 4) throw IOException("Emergency context did not stabilize")
-                state = emergency.trustedStatus()
-                continue
-            }
-            val saved = state ?: break
-            val advanced = EmergencyAccess.advance(saved, EmergencyContext(
-                saved.sessionId, fresh.clock,
-                if (fresh.sessionId == saved.sessionId) fresh.remainingMillis else 0,
-            ))
-            if (advanced.phase == saved.phase && advanced.bootCount == saved.bootCount &&
-                advanced.unlockUntilElapsedMillis == saved.unlockUntilElapsedMillis) {
-                state = advanced
-                break
-            }
-            if (++attempts > 4) throw IOException("Emergency context did not stabilize")
-            state = emergency.reconcileObserved(fresh)
-        }
+        })
         val configuration = requireNotNull(lastConfiguration)
         val sample = requireNotNull(lastEnforcementSample)
         val local = requireNotNull(lastReading).let { it.instant.atZone(it.zone).toLocalDateTime() }
@@ -184,6 +168,50 @@ class TrustedEmergencyCoordinator internal constructor(
             canConfirm = allowed && phase == EmergencyPhase.READY_TO_UNLOCK && !used,
             canCancel = allowed && (phase == EmergencyPhase.WAITING || phase == EmergencyPhase.READY_TO_UNLOCK),
         )
+    }
+
+    // Storage can suspend after sampling. Reconcile against fresh clocks before either
+    // enforcement or UI consumes the result; never replay commands or extend deadlines.
+    private suspend fun reconcileAfterIo(initial: EmergencyState?): EmergencyState? {
+        var state = initial
+        var attempts = 0
+        while (true) {
+            if (drainWitnessedExits()) state = emergency.trustedStatus()
+            val fresh = sample()
+            if (witnessedExits.isNotEmpty()) {
+                if (++attempts > 4) throw IOException("Emergency context did not stabilize")
+                continue
+            }
+            if (fresh.sessionId != null && state?.sessionId != fresh.sessionId) {
+                if (++attempts > 4) throw IOException("Emergency context did not stabilize")
+                state = emergency.trustedStatus()
+                continue
+            }
+            val saved = state ?: return null
+            val advanced = EmergencyAccess.advance(saved, EmergencyContext(
+                saved.sessionId, fresh.clock,
+                if (fresh.sessionId == saved.sessionId) fresh.remainingMillis else 0,
+            ))
+            if (advanced.phase == saved.phase && advanced.bootCount == saved.bootCount &&
+                advanced.unlockUntilElapsedMillis == saved.unlockUntilElapsedMillis) return advanced
+            if (++attempts > 4) throw IOException("Emergency context did not stabilize")
+            state = emergency.reconcileObserved(fresh)
+        }
+    }
+
+    private suspend fun drainWitnessedExits(): Boolean {
+        var drained = false
+        while (true) {
+            val exit = witnessedExits.peek() ?: return drained
+            if (exit.second == enforcementVersion().sessionRevision) {
+                val fresh = sample()
+                if (fresh.sessionId == null || fresh.sessionId == exit.first) {
+                    emergency.reconcileObserved(EmergencySample(exit.first, fresh.clock, 0))
+                }
+            }
+            witnessedExits.poll()
+            drained = true
+        }
     }
 
     private fun matchesOverlayAction(

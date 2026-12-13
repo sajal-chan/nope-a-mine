@@ -623,6 +623,50 @@ class ScheduledAppMonitorServiceTest {
         assertNull(status.unlockUntilElapsedMillis)
     }
 
+    @Test fun `observed window exit during suspended evaluation ends grant after reentry`() = withService { service ->
+        service.useRealPolicy = true
+        val coordinator = service.coordinator()
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking { coordinator.save(BlockingPolicy(schedule, service.selected)); coordinator.request() }
+        advance(60_000)
+        runBlocking { coordinator.confirm() }
+        service.onServiceConnected()
+        awaitResult { service.completed >= 1 }
+        assertFalse(EnforcementStatus.blocking)
+        val hold = CompletableDeferred<Unit>()
+        service.hold = hold
+        event(service)
+        service.now = reading("2026-11-02T09:00")
+        advance(1_000)
+        service.now = reading("2026-11-02T07:00")
+        service.hold = null
+        hold.complete(Unit)
+        awaitResult { service.completed >= 2 }
+        val status = runBlocking { requireNotNull(coordinator.status()) }
+        assertEquals(EmergencyPhase.BLOCKING, status.phase)
+        assertTrue(status.used)
+    }
+
+    @Test fun `observed window exit during suspended evaluation cancels wait after reentry`() = withService { service ->
+        service.useRealPolicy = true
+        val coordinator = service.coordinator()
+        val schedule = MorningSchedule(LocalTime.of(6, 0), LocalTime.of(9, 0), DayOfWeek.values().toSet())
+        runBlocking { coordinator.save(BlockingPolicy(schedule, service.selected)); coordinator.request() }
+        service.onServiceConnected()
+        awaitResult { service.completed >= 1 }
+        assertTrue(EnforcementStatus.blocking)
+        val hold = CompletableDeferred<Unit>()
+        service.hold = hold
+        event(service)
+        service.now = reading("2026-11-02T09:00")
+        advance(250)
+        service.now = reading("2026-11-02T07:00")
+        service.hold = null
+        hold.complete(Unit)
+        awaitResult { service.completed >= 2 }
+        assertEquals(EmergencyPhase.BLOCKING, runBlocking { coordinator.phase() })
+    }
+
     @Test fun `native overlay requests waits and confirms through the live service`() = withService { service ->
         service.useRealPolicy = true
         service.useRealSurface = true

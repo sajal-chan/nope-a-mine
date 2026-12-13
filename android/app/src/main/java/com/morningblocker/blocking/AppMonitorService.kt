@@ -15,6 +15,7 @@ import com.morningblocker.emergency.RuntimeCommand
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.enforcementVersion
 import com.morningblocker.emergency.trustedEmergencyCoordinator
+import com.morningblocker.emergency.witnessSessionExit
 import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.RestrictionSession
@@ -276,6 +277,7 @@ open class AppMonitorService : AccessibilityService() {
             return
         }
         if (!active) {
+            witnessSessionExit(session, remembered.version)
             rememberedGrant = null
             return
         }
@@ -302,7 +304,9 @@ open class AppMonitorService : AccessibilityService() {
         val block = current.displayedBlock ?: return
         try {
             val newSession = block.version?.sessionRevision?.let { it != enforcementVersion().sessionRevision } == true
-            if (newSession || !sessionIsCurrent(block.session)) {
+            val outside = !sessionIsCurrent(block.session)
+            if (!newSession && outside) block.version?.let { witnessSessionExit(block.session, it) }
+            if (newSession || outside) {
                 current.close()
                 EnforcementStatus.blocking = false
             }
