@@ -636,9 +636,15 @@ class ScheduledAppMonitorServiceTest {
         awaitResult { surface.overlay?.findViewWithTag<Button>("emergency-cancel")?.visibility == View.VISIBLE }
         assertTrue(EnforcementStatus.blocking)
         advance(59_000)
+        assertEquals(EmergencyPhase.WAITING, runBlocking { service.coordinator().phase() })
         assertEquals(View.GONE, surface.overlay!!.findViewWithTag<Button>("emergency-confirm").visibility)
         advance(1_000)
-        awaitResult { surface.overlay?.findViewWithTag<Button>("emergency-confirm")?.visibility == View.VISIBLE }
+        assertEquals(EmergencyPhase.READY_TO_UNLOCK, runBlocking { service.coordinator().phase() })
+        // A pre-boundary read may still be completing on the I/O dispatcher. Let the
+        // service reach its next periodic refresh without moving the phase assertions.
+        awaitResult(advanceMillis = 250) {
+            surface.overlay?.findViewWithTag<Button>("emergency-confirm")?.visibility == View.VISIBLE
+        }
         assertTrue(EnforcementStatus.blocking)
         surface.overlay!!.findViewWithTag<Button>("emergency-confirm").performClick()
         awaitResult { !EnforcementStatus.blocking }
@@ -651,9 +657,9 @@ class ScheduledAppMonitorServiceTest {
         service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
     }
     private fun advance(milliseconds: Long) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(milliseconds)) }
-    private fun awaitResult(done: () -> Boolean) {
+    private fun awaitResult(advanceMillis: Long = 0, done: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000L
-        while (!done() && System.nanoTime() < deadline) { advance(0); Thread.sleep(10) }
+        while (!done() && System.nanoTime() < deadline) { advance(advanceMillis); Thread.sleep(10) }
         advance(0)
         assertTrue("Native evaluation did not complete", done())
     }

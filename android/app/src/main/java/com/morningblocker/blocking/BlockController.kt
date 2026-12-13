@@ -74,6 +74,7 @@ class BlockController(
             })
             addView(TextView(context).apply {
                 tag = "emergency-status"
+                setTextColor(Color.rgb(51, 67, 56))
                 gravity = Gravity.CENTER
                 accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             })

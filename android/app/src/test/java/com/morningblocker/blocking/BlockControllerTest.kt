@@ -1,6 +1,9 @@
 package com.morningblocker.blocking
 
 import android.app.Application
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -198,6 +201,23 @@ class BlockControllerTest {
             controller.overlay!!.findViewWithTag<Button>("settings").performClick()
             assertFalse(visible!!())
             assertNotNull(controller.overlay)
+        } finally { controller.hide() }
+    }
+
+    @Test
+    @Config(qualifiers = "night")
+    fun `emergency status remains readable on the light overlay in night mode`() {
+        val context = ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.AppTheme)
+        val controller = BlockController(context, { true }, {})
+        try {
+            controller.show(block())
+            val overlay = controller.overlay!!
+            val status = overlay.findViewWithTag<TextView>("emergency-status")
+            val textLuminance = Color.luminance(status.currentTextColor)
+            val backgroundLuminance = Color.luminance((overlay.background as ColorDrawable).color)
+            val contrast = (maxOf(textLuminance, backgroundLuminance) + 0.05f) /
+                (minOf(textLuminance, backgroundLuminance) + 0.05f)
+            assertTrue("Emergency status contrast was $contrast", contrast >= 4.5f)
         } finally { controller.hide() }
     }
 }
