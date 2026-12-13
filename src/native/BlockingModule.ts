@@ -126,6 +126,12 @@ async function runtimeOperation(
   if (method !== 'getRuntimeSnapshot' && !snapshot.enforcement.available) {
     throw new Error('Native enforcement unavailable');
   }
+  if (
+    method === 'confirmEmergencyAccess' &&
+    snapshot.phase !== 'OVERRIDE_ACTIVE'
+  ) {
+    throw new Error('Native confirmation returned without an active override');
+  }
   return snapshot;
 }
 
@@ -246,7 +252,9 @@ function isRuntimeSnapshot(value: unknown): value is RuntimeSnapshot {
   }
   if (
     phase === 'OVERRIDE_ACTIVE'
-      ? !used || remaining.accessMillis === 0
+      ? !used ||
+        remaining.accessMillis === 0 ||
+        remaining.accessMillis > remaining.sessionMillis
       : remaining.accessMillis !== 0
   ) {
     return false;

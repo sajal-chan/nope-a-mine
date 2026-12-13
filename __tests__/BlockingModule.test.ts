@@ -217,6 +217,30 @@ it('preserves native invalid-transition and storage errors', async () => {
   await expect(blocking.getRuntimeSnapshot()).rejects.toBe(offline);
 });
 
+it('reports when confirmation returns without granting access', async () => {
+  NativeModules.Blocking = {
+    confirmEmergencyAccess: jest.fn().mockResolvedValue(runtime()),
+  };
+  await expect(blocking.confirmEmergencyAccess()).rejects.toThrow(
+    'Native confirmation returned without an active override',
+  );
+});
+
+it('rejects an active override that would outlast the morning session', async () => {
+  NativeModules.Blocking = {
+    confirmEmergencyAccess: jest.fn().mockResolvedValue({
+      ...runtime(),
+      phase: 'OVERRIDE_ACTIVE',
+      used: true,
+      remaining: { sessionMillis: 2_000, waitMillis: 0, accessMillis: 3_000 },
+      actions: { request: false, confirm: false, cancel: false },
+    }),
+  };
+  await expect(blocking.confirmEmergencyAccess()).rejects.toThrow(
+    'Invalid native runtime snapshot',
+  );
+});
+
 it('rejects a stale runtime read after a command or schedule save', async () => {
   let resolveFirst!: (snapshot: unknown) => void;
   let resolveSecond!: (snapshot: unknown) => void;

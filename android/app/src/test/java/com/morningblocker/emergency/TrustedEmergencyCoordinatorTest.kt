@@ -41,6 +41,117 @@ import org.robolectric.annotation.Config
 class TrustedEmergencyCoordinatorTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun `invalid transition has a distinct error from internal state failure`() = runBlocking {
+        val files = Fixture()
+        try {
+            val coordinator = files.coordinator()
+            val transition = try {
+                coordinator.encodedRuntime(RuntimeCommand.REQUEST) { true to null }
+                throw AssertionError("Expected a rejected transition")
+            } catch (error: IllegalStateException) { error }
+            assertEquals("InvalidEmergencyTransitionException", transition.javaClass.simpleName)
+
+            val brokenPolicy = object : DataStore<Preferences> {
+                override val data = files.policy.data
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                    throw IllegalStateException("Storage unavailable")
+            }
+            val failure = try {
+                files.coordinator(brokenPolicy).encodedRuntime(RuntimeCommand.REQUEST) { true to null }
+                throw AssertionError("Expected a storage failure")
+            } catch (error: IllegalStateException) { error }
+            assertEquals(IllegalStateException::class.java, failure.javaClass)
+        } finally {
+            files.close()
+        }
+    }
+
+    @Test fun `request reports committed state if enforcement disconnects after commit`() = runBlocking {
+        val files = Fixture()
+        try {
+            val coordinator = files.coordinator()
+            coordinator.save(files.instagram)
+            var checks = 0
+            val result = coordinator.encodedRuntime(RuntimeCommand.REQUEST) {
+                checks++
+                if (checks <= 2) true to null else false to "Disconnected"
+            }
+            assertEquals("WAITING", result["phase"])
+            assertEquals(false, (result["enforcement"] as Map<*, *>)["available"])
+            assertEquals(EmergencyPhase.WAITING, coordinator.phase())
+        } finally {
+            files.close()
+        }
+    }
+
+    @Test fun `request rejects when enforcement disappears during policy IO`() = runBlocking {
+        val files = Fixture()
+        try {
+            val barrier = PolicyBarrier(files.policy)
+            val coordinator = files.coordinator(barrier)
+            coordinator.save(files.instagram)
+            var available = true
+            barrier.pauseNextRead = true
+            withTimeout(10_000) {
+                val request = async {
+                    expectFailure<IllegalStateException> {
+                        coordinator.encodedRuntime(RuntimeCommand.REQUEST) { available to if (available) null else "Disconnected" }
+                    }
+                }
+                barrier.entered.await()
+                available = false
+                barrier.release.complete(Unit)
+                request.await()
+            }
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+        } finally {
+            files.close()
+        }
+    }
+
+    @Test fun `runtime snapshots and commands preserve native deadlines and ordering`() = runBlocking {
+        val files = Fixture()
+        try {
+            val coordinator = files.coordinator()
+            val unavailable = coordinator.encodedRuntime(RuntimeCommand.STATUS) { false to "Service disconnected" }
+            assertEquals("INACTIVE", unavailable["phase"])
+            assertEquals(false, (unavailable["enforcement"] as Map<*, *>)["available"])
+            expectFailure<IllegalStateException> { coordinator.encodedRuntime(RuntimeCommand.REQUEST) { false to "Service disconnected" } }
+            coordinator.save(files.instagram)
+            val blocking = coordinator.encodedRuntime(RuntimeCommand.STATUS) { true to null }
+            assertEquals("BLOCKING", blocking["phase"])
+            assertTrue((blocking["revision"] as String).toBigInteger() > (unavailable["revision"] as String).toBigInteger())
+            val waiting = coordinator.encodedRuntime(RuntimeCommand.REQUEST) { true to null }
+            assertEquals("WAITING", waiting["phase"])
+            assertEquals(60_000.0, (waiting["remaining"] as Map<*, *>)["waitMillis"])
+            val duplicate = coordinator.encodedRuntime(RuntimeCommand.REQUEST) { true to null }
+            assertEquals(60_000.0, (duplicate["remaining"] as Map<*, *>)["waitMillis"])
+            val cancelled = coordinator.encodedRuntime(RuntimeCommand.CANCEL) { true to null }
+            assertEquals("BLOCKING", cancelled["phase"])
+            assertEquals(false, cancelled["used"])
+            assertEquals("WAITING", coordinator.encodedRuntime(RuntimeCommand.REQUEST) { true to null }["phase"])
+            expectFailure<IllegalStateException> { coordinator.encodedRuntime(RuntimeCommand.CONFIRM) { true to null } }
+            files.elapsed += 60_000
+            val ready = coordinator.encodedRuntime(RuntimeCommand.STATUS) { true to null }
+            assertEquals("READY_TO_UNLOCK", ready["phase"])
+            assertEquals(true, (ready["actions"] as Map<*, *>)["confirm"])
+            val active = coordinator.encodedRuntime(RuntimeCommand.CONFIRM) { true to null }
+            assertEquals("OVERRIDE_ACTIVE", active["phase"])
+            assertEquals(300_000.0, (active["remaining"] as Map<*, *>)["accessMillis"])
+            assertEquals(true, active["used"])
+            files.elapsed += 1_000
+            val duplicateConfirm = coordinator.encodedRuntime(RuntimeCommand.CONFIRM) { true to null }
+            assertEquals(299_000.0, (duplicateConfirm["remaining"] as Map<*, *>)["accessMillis"])
+            files.elapsed += 298_999
+            assertEquals(1.0, (coordinator.encodedRuntime(RuntimeCommand.STATUS) { true to null }["remaining"] as Map<*, *>)["accessMillis"])
+            files.elapsed++
+            assertEquals("BLOCKING", coordinator.encodedRuntime(RuntimeCommand.STATUS) { true to null }["phase"])
+            expectFailure<IllegalStateException> { coordinator.encodedRuntime(RuntimeCommand.REQUEST) { true to null } }
+        } finally {
+            files.close()
+        }
+    }
+
     @Test fun `inactive status and first setup use real policy and emergency stores`() = runBlocking {
         val job = SupervisorJob()
         try {
@@ -318,6 +429,11 @@ class TrustedEmergencyCoordinatorTest {
 
         private fun reading(instant: String) = ClockReading(Instant.parse(instant), ZoneOffset.UTC)
     }
+
+    private suspend fun TrustedEmergencyCoordinator.encodedRuntime(
+        command: RuntimeCommand,
+        availability: () -> Pair<Boolean, String?>,
+    ): Map<String, Any?> = com.morningblocker.blocking.RuntimeSnapshotCodec.encode(runtime(command, availability))
 
     private suspend inline fun <reified T : Throwable> expectFailure(block: suspend () -> Unit) {
         try {
