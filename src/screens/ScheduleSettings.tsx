@@ -34,7 +34,13 @@ const message = (reason: unknown) =>
 const validTime = (value: string) =>
   /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value);
 
-export default function ScheduleSettings(): React.JSX.Element {
+export default function ScheduleSettings({
+  onDirtyChange,
+  onSavingChange,
+}: {
+  onDirtyChange?: (dirty: boolean) => void;
+  onSavingChange?: (saving: boolean) => void;
+} = {}): React.JSX.Element {
   const [snapshot, setSnapshot] = useState<ScheduleSnapshot | null>(null);
   const [draft, setDraft] = useState<SchedulePolicy>(initialPolicy);
   const [reading, setReading] = useState(true);
@@ -88,6 +94,7 @@ export default function ScheduleSettings(): React.JSX.Element {
   const change = (update: (value: SchedulePolicy) => SchedulePolicy) => {
     if (savingNow.current) return;
     dirty.current = true;
+    onDirtyChange?.(true);
     setDraft(update);
     setError(null);
     setNotice(null);
@@ -106,6 +113,7 @@ export default function ScheduleSettings(): React.JSX.Element {
       return;
     }
     savingNow.current = true;
+    onSavingChange?.(true);
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -118,6 +126,7 @@ export default function ScheduleSettings(): React.JSX.Element {
       });
       if (!alive.current || id !== request.current) return;
       dirty.current = false;
+      onDirtyChange?.(false);
       setSnapshot(view);
       setDraft(view.policy ?? initialPolicy());
       setNotice('Schedule saved.');
@@ -125,6 +134,7 @@ export default function ScheduleSettings(): React.JSX.Element {
       if (alive.current && id === request.current) setError(message(reason));
     } finally {
       savingNow.current = false;
+      if (alive.current) onSavingChange?.(false);
       if (alive.current && id === request.current) setSaving(false);
     }
   };

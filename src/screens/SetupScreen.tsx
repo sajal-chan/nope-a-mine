@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppState,
   Button,
@@ -14,28 +14,43 @@ import ScheduleSettings from './ScheduleSettings';
 const message = (error: unknown) =>
   error instanceof Error ? error.message : 'Native operation failed';
 
-export default function SetupScreen(): React.JSX.Element {
+export default function SetupScreen({
+  showSchedule = true,
+  onContinue,
+}: {
+  showSchedule?: boolean;
+  onContinue?: () => void;
+}): React.JSX.Element {
+  const request = useRef(0);
   const [status, setStatus] = useState<BlockingStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    const id = ++request.current;
     try {
-      setStatus(await blocking.getStatus());
+      const next = await blocking.getStatus();
+      if (id !== request.current) return;
+      setStatus(next);
       setError(null);
     } catch (reason) {
+      if (id !== request.current) return;
       setStatus(null);
       setError(message(reason));
     }
   }, []);
 
   useEffect(() => {
+    const pending = request;
     refresh();
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') {
         refresh();
       }
     });
-    return () => subscription.remove();
+    return () => {
+      pending.current++;
+      subscription.remove();
+    };
   }, [refresh]);
 
   const openSettings = async () => {
@@ -66,7 +81,8 @@ export default function SetupScreen(): React.JSX.Element {
         <Text style={styles.body}>
           Saved schedules control blocking, even when this screen is closed.
           Without a saved schedule, no apps are blocked. Choose your apps and
-          schedule below. Request emergency access from the blocking screen.
+          schedule in Apps and schedule. Request emergency access from the
+          blocking screen.
         </Text>
         <Text style={styles.heading}>Accessibility access</Text>
         <Text style={styles.body}>
@@ -97,7 +113,10 @@ export default function SetupScreen(): React.JSX.Element {
           </Text>
           <Button title="Refresh status" onPress={refresh} />
         </View>
-        <ScheduleSettings />
+        {onContinue ? (
+          <Button title="Continue to dashboard" onPress={onContinue} />
+        ) : null}
+        {showSchedule ? <ScheduleSettings /> : null}
       </ScrollView>
     </SafeAreaView>
   );

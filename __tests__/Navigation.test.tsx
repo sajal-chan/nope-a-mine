@@ -1,0 +1,112 @@
+﻿import React from 'react';
+import { Button, Text } from 'react-native';
+import { act, create, ReactTestRenderer } from 'react-test-renderer';
+import App from '../App';
+import { blocking } from '../src/native/BlockingModule';
+
+jest.mock('../src/native/BlockingModule', () => ({
+  blocking: {
+    getStatus: jest.fn(),
+    openAccessibilitySettings: jest.fn(),
+    getScheduleConfiguration: jest.fn(),
+    saveScheduleConfiguration: jest.fn(),
+  },
+}));
+
+let tree: ReactTestRenderer;
+const press = async (title: string) => {
+  await act(async () =>
+    tree.root
+      .findAllByType(Button)
+      .find(node => node.props.title === title)!
+      .props.onPress(),
+  );
+};
+const text = () =>
+  tree.root
+    .findAllByType(Text)
+    .map(node => React.Children.toArray(node.props.children).join(''))
+    .join(' ');
+
+beforeEach(() => {
+  jest.mocked(blocking.getStatus).mockResolvedValue({
+    enabled: false,
+    connected: false,
+    blocking: false,
+    error: null,
+  });
+  jest.mocked(blocking.getScheduleConfiguration).mockResolvedValue({
+    policy: null,
+    activeSession: null,
+    effectiveFrom: null,
+    changesDeferred: false,
+    supportedApps: [],
+  });
+});
+afterEach(async () => {
+  if (tree) await act(async () => tree.unmount());
+});
+
+it('lets a person reach the dashboard and schedule without silently saving defaults', async () => {
+  await act(async () => {
+    tree = create(<App />);
+  });
+  expect(text()).toContain('foreground app');
+  expect(blocking.openAccessibilitySettings).not.toHaveBeenCalled();
+  await press('Continue to dashboard');
+  await press('Apps and schedule');
+  expect(text()).toContain('No schedule saved');
+  expect(blocking.saveScheduleConfiguration).not.toHaveBeenCalled();
+});
+
+it('opens the dashboard for a returning saved configuration', async () => {
+  jest.mocked(blocking.getScheduleConfiguration).mockResolvedValue({
+    policy: {
+      startTime: '06:00',
+      endTime: '09:00',
+      weekdays: [1],
+      packages: ['com.instagram.android'],
+    },
+    activeSession: null,
+    effectiveFrom: null,
+    changesDeferred: false,
+    supportedApps: [],
+  });
+  await act(async () => {
+    tree = create(<App />);
+  });
+  expect(
+    tree.root
+      .findAllByType(Button)
+      .some(node => node.props.title === 'Apps and schedule'),
+  ).toBe(true);
+  expect(
+    tree.root
+      .findAllByType(Button)
+      .some(node => node.props.title === 'Accessibility access'),
+  ).toBe(true);
+});
+
+it('keeps an unfinished draft when navigating back until discard is confirmed', async () => {
+  const alert = jest
+    .spyOn(require('react-native').Alert, 'alert')
+    .mockImplementation(() => {});
+  await act(async () => {
+    tree = create(<App />);
+  });
+  await press('Continue to dashboard');
+  await press('Apps and schedule');
+  const input = tree.root
+    .findAllByType(require('react-native').TextInput)
+    .find(node => node.props.accessibilityLabel === 'Start time')!;
+  await act(async () => input.props.onChangeText('07:00'));
+  await press('Back to dashboard');
+  expect(alert).toHaveBeenCalledWith(
+    'Discard unsaved changes?',
+    expect.any(String),
+    expect.any(Array),
+  );
+  expect(input.props.value).toBe('07:00');
+  expect(blocking.saveScheduleConfiguration).not.toHaveBeenCalled();
+  alert.mockRestore();
+});
