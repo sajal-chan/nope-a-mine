@@ -124,3 +124,12 @@ it('reports status errors without claiming enforcement is active', async () => {
   expect(text()).toContain('Native status unavailable');
   expect(text()).not.toContain('Service connected');
 });
+
+it('points to emergency access on the blocking screen', async () => {
+  await act(async () => {
+    tree = create(<App />);
+  });
+  expect(text()).toContain(
+    'Request emergency access from the blocking screen.',
+  );
+});

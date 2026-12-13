@@ -66,7 +66,7 @@ export default function SetupScreen(): React.JSX.Element {
         <Text style={styles.body}>
           Saved schedules control blocking, even when this screen is closed.
           Without a saved schedule, no apps are blocked. Choose your apps and
-          schedule below. Emergency access is not available in this build.
+          schedule below. Request emergency access from the blocking screen.
         </Text>
         <Text style={styles.heading}>Accessibility access</Text>
         <Text style={styles.body}>
