@@ -11,6 +11,7 @@ import com.morningblocker.storage.PolicyConfiguration
 import com.morningblocker.storage.PolicyRepository
 import com.morningblocker.storage.policyRepository
 import java.time.Duration
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -94,20 +95,51 @@ class TrustedEmergencyCoordinator internal constructor(
             if (!status.first) throw EnforcementUnavailableException(status.second ?: "Enforcement unavailable")
         }
         if (command != RuntimeCommand.STATUS) availabilityGuard()
-        val state = when (command) {
+        var state = when (command) {
             RuntimeCommand.STATUS -> emergency.trustedStatus()
             RuntimeCommand.REQUEST -> { advanceEnforcementRevision(); emergency.trustedRequest(availabilityGuard) }
             RuntimeCommand.CONFIRM -> { advanceEnforcementRevision(); emergency.trustedConfirm(availabilityGuard) }
             RuntimeCommand.CANCEL -> { advanceEnforcementRevision(); emergency.trustedCancel(availabilityGuard) }
         }
+        // The emergency store can suspend after its sample. Reconcile the returned view
+        // against fresh clocks without replaying a command or extending any deadline.
+        var attempts = 0
+        while (true) {
+            val fresh = sample()
+            if (fresh.sessionId != null && state?.sessionId != fresh.sessionId) {
+                if (++attempts > 4) throw IOException("Emergency context did not stabilize")
+                state = emergency.trustedStatus()
+                continue
+            }
+            val saved = state ?: break
+            val advanced = EmergencyAccess.advance(saved, EmergencyContext(
+                saved.sessionId, fresh.clock,
+                if (fresh.sessionId == saved.sessionId) fresh.remainingMillis else 0,
+            ))
+            if (advanced.phase == saved.phase && advanced.bootCount == saved.bootCount &&
+                advanced.unlockUntilElapsedMillis == saved.unlockUntilElapsedMillis) {
+                state = advanced
+                break
+            }
+            if (++attempts > 4) throw IOException("Emergency context did not stabilize")
+            state = emergency.reconcileObserved(fresh)
+        }
         val configuration = requireNotNull(lastConfiguration)
         val sample = requireNotNull(lastEnforcementSample)
         val local = requireNotNull(lastReading).let { it.instant.atZone(it.zone).toLocalDateTime() }
         val phase = state?.phase ?: EmergencyPhase.INACTIVE
-        val next = configuration.policy?.takeIf { it.blockedPackages.isNotEmpty() }?.let {
-            val start = configuration.effectiveFrom?.atStartOfDay()?.minusNanos(1)
+        val frozen = configuration.frozenSession?.takeIf { !local.toLocalDate().isAfter(it.date) }
+        val frozenNext = frozen?.let {
+            ScheduleRules.nextSession(it.policy.schedule, local)?.takeIf { candidate ->
+                !candidate.startsAt.toLocalDate().isAfter(it.date)
+            }
+        }
+        val editableNext = configuration.policy?.takeIf { it.blockedPackages.isNotEmpty() }?.let {
+            val effective = listOfNotNull(configuration.effectiveFrom, frozen?.date?.plusDays(1)).maxOrNull()
+            val start = effective?.atStartOfDay()?.minusNanos(1)
             ScheduleRules.nextSession(it.schedule, if (start != null && start.isAfter(local)) start else local)
         }
+        val next = listOfNotNull(frozenNext, editableNext).minByOrNull { it.startsAt }
         val now = sample.clock.elapsedRealtimeMillis
         val used = state?.used ?: false
         val (available, reason) = availability()

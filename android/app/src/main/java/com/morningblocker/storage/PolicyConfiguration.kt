@@ -9,4 +9,5 @@ data class PolicyConfiguration(
     val activeSession: RestrictionSession?,
     val effectiveFrom: LocalDate?,
     val changesDeferred: Boolean,
+    val frozenSession: RestrictionSession? = null,
 )

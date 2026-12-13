@@ -38,6 +38,22 @@ class EmergencyRepository private constructor(
     internal suspend fun trustedConfirm(guard: () -> Unit = {}): EmergencyState? = execute(Command.CONFIRM, guard)
     internal suspend fun trustedCancel(guard: () -> Unit = {}): EmergencyState? = execute(Command.CANCEL, guard)
 
+    /** Persist a stricter context observed after a bridge operation's store transaction. */
+    internal suspend fun reconcileObserved(observed: EmergencySample): EmergencyState? {
+        val updated = store.edit { preferences ->
+            val record = decode(preferences)
+            val saved = record.state ?: return@edit
+            if (observed.sessionId != null && observed.sessionId != saved.sessionId) return@edit
+            val context = EmergencyContext(
+                saved.sessionId, observed.clock,
+                if (observed.sessionId == saved.sessionId) observed.remainingMillis else 0,
+            )
+            val next = EmergencyAccess.advance(saved, context)
+            encode(preferences, next, record.usedSessions)
+        }
+        return decode(updated).state
+    }
+
     private enum class Command { STATUS, REQUEST, CONFIRM, CANCEL }
     private data class Record(val state: EmergencyState?, val usedSessions: Set<String>)
 

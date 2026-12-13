@@ -41,6 +41,65 @@ import org.robolectric.annotation.Config
 class TrustedEmergencyCoordinatorTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun `runtime status refreshes readiness after emergency persistence suspends`() = runBlocking {
+        val files = Fixture()
+        try {
+            val barrier = PolicyBarrier(files.emergency)
+            val coordinator = files.coordinator(emergencyStore = barrier)
+            coordinator.save(files.instagram)
+            coordinator.request()
+            barrier.pauseNextRead = true
+            withTimeout(10_000) {
+                val result = async { coordinator.runtime(RuntimeCommand.STATUS) { true to null } }
+                barrier.entered.await()
+                files.elapsed += 60_000
+                barrier.release.complete(Unit)
+                val snapshot = result.await()
+                assertEquals(EmergencyPhase.READY_TO_UNLOCK, snapshot.phase)
+                assertTrue(snapshot.canConfirm)
+                assertEquals(0L, snapshot.waitMillis)
+            }
+        } finally { files.close() }
+    }
+
+    @Test fun `runtime status refreshes ended session after emergency persistence suspends`() = runBlocking {
+        val files = Fixture()
+        try {
+            val barrier = PolicyBarrier(files.emergency)
+            val coordinator = files.coordinator(emergencyStore = barrier)
+            coordinator.save(files.instagram)
+            coordinator.request()
+            barrier.pauseNextRead = true
+            withTimeout(10_000) {
+                val result = async { coordinator.runtime(RuntimeCommand.STATUS) { true to null } }
+                barrier.entered.await()
+                files.moveWall("2026-12-07T08:00:00Z")
+                barrier.release.complete(Unit)
+                val snapshot = result.await()
+                assertEquals(EmergencyPhase.INACTIVE, snapshot.phase)
+                assertNull(snapshot.configuration.activeSession)
+                assertFalse(snapshot.canRequest)
+            }
+            files.moveWall("2026-12-07T06:01:00Z")
+            assertEquals(EmergencyPhase.BLOCKING, coordinator.phase())
+        } finally { files.close() }
+    }
+
+    @Test fun `next session honors frozen window after clock rollback and deferred edit`() = runBlocking {
+        val files = Fixture()
+        try {
+            val coordinator = files.coordinator()
+            coordinator.save(files.instagram)
+            coordinator.save(BlockingPolicy(MorningSchedule(
+                LocalTime.of(10, 0), LocalTime.of(11, 0), DayOfWeek.values().toSet(),
+            ), setOf("com.instagram.android")))
+            files.moveWall("2026-12-07T05:00:00Z")
+            val snapshot = coordinator.runtime(RuntimeCommand.STATUS) { true to null }
+            assertEquals("2026-12-07T06:00", snapshot.nextSession?.startsAt.toString())
+            assertEquals("2026-12-07T08:00", snapshot.nextSession?.endsAt.toString())
+        } finally { files.close() }
+    }
+
     @Test fun `invalid transition has a distinct error from internal state failure`() = runBlocking {
         val files = Fixture()
         try {
@@ -405,8 +464,8 @@ class TrustedEmergencyCoordinatorTest {
             setOf("com.instagram.android"),
         )
 
-        fun coordinator(policyStore: DataStore<Preferences> = policy) = TrustedEmergencyCoordinator(
-            PolicyRepository(policyStore), emergency, { wall }, { OverrideClock(elapsed, 7) }, lock,
+        fun coordinator(policyStore: DataStore<Preferences> = policy, emergencyStore: DataStore<Preferences> = emergency) = TrustedEmergencyCoordinator(
+            PolicyRepository(policyStore), emergencyStore, { wall }, { OverrideClock(elapsed, 7) }, lock,
         )
 
         fun moveWall(instant: String) {
