@@ -12,7 +12,7 @@ The scheduled physical checkpoint is the 1.1-scheduling APK in docs/SCHEDULING_T
 
 Implement the remaining emergency workflow, minimal onboarding/dashboard/navigation, local history, recovery integration, and physical reliability verification. Initial targets remain Instagram, YouTube, and Reddit by package name. Keep MVP windows within one local day, start inclusive/end exclusive. First setup inside a window activates immediately. Changes never weaken the frozen active session; pending policy applies on a later eligible date.
 
-Emergency access requires a fixed native 60-second wait, explicit confirmation, and one completed grant per session for all frozen selected packages. Access lasts at most 300 seconds and never past the current morning end. Cancellation does not consume the allowance. Same-boot reopen retains deadlines; reboot cancels wait/ready and ends grants while retaining completed usage. Current local time controls morning windows; monotonic elapsed time controls emergency timers. Manual clock changes remain an accepted bypass.
+Emergency access requires a fixed native 60-second wait, explicit confirmation, and one completed grant per session for all frozen selected packages. New grants last at most 600 seconds and never past the current morning end. Cancellation does not consume the allowance. Same-boot reopen retains deadlines; reboot cancels wait/ready and ends grants while retaining completed usage. Current local time controls morning windows; monotonic elapsed time controls emergency timers. Manual clock changes remain an accepted bypass.
 
 Keep Settings, permission revocation, and uninstallation available. Show unavailable enforcement when permission/service/storage/foreground/presentation requirements fail. Offline operation needs no backend, network, Metro, or JavaScript runtime.
 
@@ -84,7 +84,7 @@ Do not promise force-stop recovery, unsupported multi-window behavior or manufac
 
 For every behavior subtask: explain cases, write a meaningful failing test, run it for red, implement minimally, run green checks, refactor only with checks, record exact evidence in docs/TDD_LOG.md, then create a local commit. One subtask at a time. Documentation/manual gates use static/manual validation and do not invent red tests. Existing completed tests are retained rather than recreated.
 
-Use JVM/file-backed DataStore tests for identity/context/coordination and persistence; injected clocks and barriers for 60-second/five-minute boundaries, stale responses, race conditions and reboot; Robolectric for service/overlay/bridge lifecycle; Jest for wrapper/screens/navigation behavior. Never sleep real emergency durations in unit tests.
+Use JVM/file-backed DataStore tests for identity/context/coordination and persistence; injected clocks and barriers for 60-second/ten-minute boundaries, stale responses, race conditions and reboot; Robolectric for service/overlay/bridge lifecycle; Jest for wrapper/screens/navigation behavior. Never sleep real emergency durations in unit tests.
 
 Repository commands: npm test -- --runInBand; npm run typecheck; npm run lint; from android, .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug. Select Node 22.13+ on line 22 and JDK 17 first. Run targeted red/green tests, then appropriate integration checks once per completed change; add release/lint/signature checks at device-artifact checkpoints.
 

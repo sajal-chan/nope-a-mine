@@ -1,7 +1,7 @@
 import React from 'react';
 import { AppState, AppStateStatus, Button, Text } from 'react-native';
 import { act, create, ReactTestRenderer } from 'react-test-renderer';
-import App from '../App';
+import SetupScreen from '../src/screens/SetupScreen';
 import { blocking } from '../src/native/BlockingModule';
 
 jest.mock('../src/native/BlockingModule', () => ({
@@ -36,15 +36,13 @@ beforeEach(() => {
     error: null,
   });
   openSettings.mockResolvedValue(undefined);
-  jest
-    .mocked(blocking.getScheduleConfiguration)
-    .mockResolvedValue({
-      policy: null,
-      activeSession: null,
-      effectiveFrom: null,
-      changesDeferred: false,
-      supportedApps: [],
-    });
+  jest.mocked(blocking.getScheduleConfiguration).mockResolvedValue({
+    policy: null,
+    activeSession: null,
+    effectiveFrom: null,
+    changesDeferred: false,
+    supportedApps: [],
+  });
 });
 afterEach(async () => {
   if (tree) {
@@ -55,7 +53,7 @@ afterEach(async () => {
 
 it('discloses access and requires explicit consent before opening settings', async () => {
   await act(async () => {
-    tree = create(<App />);
+    tree = create(<SetupScreen />);
   });
   expect(text()).toContain('foreground app');
   expect(text()).toContain('Saved schedules control blocking');
@@ -76,7 +74,7 @@ it('distinguishes enabled permission from a connected service', async () => {
     error: null,
   });
   await act(async () => {
-    tree = create(<App />);
+    tree = create(<SetupScreen />);
   });
   expect(text()).toContain('Enabled, service disconnected');
 });
@@ -91,7 +89,7 @@ it('refreshes native status when returning from Android settings', async () => {
       return { remove };
     });
   await act(async () => {
-    tree = create(<App />);
+    tree = create(<SetupScreen />);
   });
   status.mockResolvedValue({
     enabled: true,
@@ -108,7 +106,7 @@ it('refreshes native status when returning from Android settings', async () => {
 it('reports settings errors rather than silently failing', async () => {
   openSettings.mockRejectedValue(new Error('Settings unavailable'));
   await act(async () => {
-    tree = create(<App />);
+    tree = create(<SetupScreen />);
   });
   await act(async () =>
     button('I agree — open accessibility settings').props.onPress(),
@@ -119,8 +117,49 @@ it('reports settings errors rather than silently failing', async () => {
 it('reports status errors without claiming enforcement is active', async () => {
   status.mockRejectedValue(new Error('Native status unavailable'));
   await act(async () => {
-    tree = create(<App />);
+    tree = create(<SetupScreen />);
   });
   expect(text()).toContain('Native status unavailable');
   expect(text()).not.toContain('Service connected');
+});
+
+it('points to emergency access on the blocking screen', async () => {
+  await act(async () => {
+    tree = create(<SetupScreen />);
+  });
+  expect(text()).toContain(
+    'Request emergency access from the blocking screen.',
+  );
+});
+
+it('keeps the newest permission status when refreshes finish out of order', async () => {
+  let resolveOld!: (
+    value: Awaited<ReturnType<typeof blocking.getStatus>>,
+  ) => void;
+  status.mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveOld = resolve;
+      }),
+  );
+  status.mockResolvedValueOnce({
+    enabled: true,
+    connected: true,
+    blocking: false,
+    error: null,
+  });
+  await act(async () => {
+    tree = create(<SetupScreen />);
+  });
+  await act(async () => button('Refresh status').props.onPress());
+  await act(async () =>
+    resolveOld({
+      enabled: false,
+      connected: false,
+      blocking: false,
+      error: null,
+    }),
+  );
+  expect(text()).toContain('Service connected');
+  expect(text()).not.toContain('Accessibility access disabled');
 });

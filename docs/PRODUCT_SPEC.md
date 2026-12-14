@@ -20,7 +20,7 @@ During a session, edits must not weaken its active policy. Save changes for the 
 
 1. Request access; restricted applications remain blocked for 60 seconds.
 2. After the wait, require explicit confirmation. Elapsed wait alone does not grant access.
-3. Unlock all selected applications for five minutes, capped at the current session end.
+3. Unlock all selected applications for up to ten minutes, capped at the current session end. Morning Blocker displays the remaining access time on the dashboard.
 4. Resume blocking automatically, including when a selected app is already foreground.
 
 Allow one completed override per session. Cancellation does not consume it. Kotlin owns persisted state and deadlines, using a monotonic clock within the current device boot. Closing the app does not reset a pending request; reopening does not extend access. Reboot cancels a pending request and conservatively terminates active access. A completed override remains consumed for the relevant session.

@@ -7,7 +7,7 @@ import {
   TextInput,
 } from 'react-native';
 import { act, create, ReactTestRenderer } from 'react-test-renderer';
-import App from '../App';
+import ScheduleSettings from '../src/screens/ScheduleSettings';
 import {
   blocking,
   SchedulePolicy,
@@ -67,7 +67,7 @@ const choice = (label: string) =>
   )[0];
 const mount = async () => {
   await act(async () => {
-    tree = create(<App />);
+    tree = create(<ScheduleSettings />);
   });
 };
 const edit = async (label: string, value: string) => {

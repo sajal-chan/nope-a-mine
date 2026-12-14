@@ -72,13 +72,13 @@ class RestrictionEngineTest {
         assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Blocked)
         coordinator.confirm()
         val allowed = restriction.evaluate(instagram) as RestrictionDecision.Allowed
-        assertEquals(361_000L, allowed.grant!!.unlockUntilElapsedMillis)
+        assertEquals(661_000L, allowed.grant!!.unlockUntilElapsedMillis)
         assertNotNull((restriction.evaluate(youtube) as RestrictionDecision.Allowed).grant)
         assertNull((restriction.evaluate(reddit) as RestrictionDecision.Allowed).grant)
         assertNull((restriction.evaluate("com.android.settings") as RestrictionDecision.Allowed).grant)
-        elapsed = 360_999
+        elapsed = 660_999
         assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Allowed)
-        elapsed = 361_000
+        elapsed = 661_000
         assertTrue(restriction.evaluate(instagram) is RestrictionDecision.Blocked)
     }
 

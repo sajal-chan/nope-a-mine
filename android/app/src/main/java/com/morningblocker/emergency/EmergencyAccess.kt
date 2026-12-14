@@ -1,7 +1,7 @@
 package com.morningblocker.emergency
 
 private const val WAIT_MILLIS = 60_000L
-private const val ACCESS_MILLIS = 300_000L
+private const val ACCESS_MILLIS = 600_000L
 
 enum class EmergencyPhase { INACTIVE, BLOCKING, WAITING, READY_TO_UNLOCK, OVERRIDE_ACTIVE }
 
@@ -40,7 +40,7 @@ data class EmergencyState(
             "Saved wait exceeds sixty seconds from its observed clock"
         }
         require(unlockUntilElapsedMillis == null || unlockUntilElapsedMillis - lastElapsedMillis <= ACCESS_MILLIS) {
-            "Saved access exceeds five minutes from its observed clock"
+            "Saved access exceeds ten minutes from its observed clock"
         }
         when (phase) {
             EmergencyPhase.WAITING, EmergencyPhase.READY_TO_UNLOCK ->

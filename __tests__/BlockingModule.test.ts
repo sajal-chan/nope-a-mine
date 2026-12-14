@@ -138,7 +138,7 @@ it('forwards every runtime operation without JavaScript authorization arguments'
     ...runtime('3'),
     phase: 'OVERRIDE_ACTIVE',
     used: true,
-    remaining: { ...runtime().remaining, accessMillis: 300_000 },
+    remaining: { ...runtime().remaining, accessMillis: 600_000 },
     actions: { request: false, confirm: false, cancel: false },
   };
   const native = {
