@@ -38,6 +38,7 @@ export type RuntimeSnapshot = Omit<
   'revision' | 'supportedApps'
 > & {
   revision: string;
+  supportedApps?: ScheduleSnapshot['supportedApps'];
   phase: EmergencyPhase;
   enforcement: { available: boolean; reason: string | null };
   nextSession: { startsAt: string; endsAt: string } | null;
@@ -212,6 +213,14 @@ function isRuntimeSnapshot(value: unknown): value is RuntimeSnapshot {
     !isRecord(value) ||
     !isRevision(value.revision) ||
     !emergencyPhases.some(phase => phase === value.phase) ||
+    (value.supportedApps !== undefined &&
+      (!Array.isArray(value.supportedApps) ||
+        !value.supportedApps.every(
+          app =>
+            isRecord(app) &&
+            typeof app.packageName === 'string' &&
+            typeof app.label === 'string',
+        ))) ||
     (value.policy !== null && !isPolicy(value.policy)) ||
     (value.activeSession !== null &&
       (!isRecord(value.activeSession) ||
