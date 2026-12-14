@@ -8,7 +8,7 @@
 - Size 18,286,046 bytes. SHA-256 `6f66b5f7318d8e160519450206a99977144f44d668942c9ac9c150b96d3370f2`.
 - APK Signature Scheme v2 verified. Local-test certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c` matches the prior scheduling APK. [APK signature verification](https://developer.android.com/tools/apksigner)
 
-ADB listed no connected device while the build was prepared. Physical results are pending.
+ADB listed no connected device while the build was prepared. On December 14, 2026, the user reported that emergency access worked. The report did not specify the installed build, timing, device details, or individual checklist results. The remaining physical cases are pending.
 
 ## Install and record the starting state
 

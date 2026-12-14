@@ -239,7 +239,7 @@ function isRuntimeSnapshot(value: unknown): value is RuntimeSnapshot {
     !isRecord(remaining) ||
     !isMillis(remaining.sessionMillis, 86_400_000) ||
     !isMillis(remaining.waitMillis, 60_000) ||
-    !isMillis(remaining.accessMillis, 300_000) ||
+    !isMillis(remaining.accessMillis, 600_000) ||
     !isRecord(actions) ||
     typeof actions.request !== 'boolean' ||
     typeof actions.confirm !== 'boolean' ||

@@ -48,17 +48,17 @@ class EmergencyAccessTest {
         assertThrows(IllegalStateException::class.java) { EmergencyAccess.confirm(null, initial) }
     }
 
-    @Test fun `explicit confirmation grants five minutes and consumes the allowance`() {
+    @Test fun `explicit confirmation grants ten minutes and consumes the allowance`() {
         val state = unlocked()
         assertEquals(OVERRIDE_ACTIVE, state.phase)
         assertTrue(state.used)
-        assertEquals(460_000L, state.unlockUntilElapsedMillis)
+        assertEquals(760_000L, state.unlockUntilElapsedMillis)
         assertNull(state.readyAtElapsedMillis)
     }
 
-    @Test fun `delayed confirmation starts the five minutes at confirmation time`() {
+    @Test fun `delayed confirmation starts the ten minutes at confirmation time`() {
         val state = EmergencyAccess.confirm(waiting(), at(200_000))
-        assertEquals(500_000L, state.unlockUntilElapsedMillis)
+        assertEquals(800_000L, state.unlockUntilElapsedMillis)
     }
 
     @Test fun `cancel during wait does not consume allowance and a new request waits again`() {
@@ -88,25 +88,25 @@ class EmergencyAccessTest {
     @Test fun `repeated confirmation cannot extend temporary access`() {
         val repeated = EmergencyAccess.confirm(unlocked(), at(200_000))
         assertEquals(OVERRIDE_ACTIVE, repeated.phase)
-        assertEquals(460_000L, repeated.unlockUntilElapsedMillis)
+        assertEquals(760_000L, repeated.unlockUntilElapsedMillis)
     }
 
     @Test fun `requesting during active override does not extend it`() {
-        assertEquals(460_000L, EmergencyAccess.request(unlocked(), at(200_000)).unlockUntilElapsedMillis)
+        assertEquals(760_000L, EmergencyAccess.request(unlocked(), at(200_000)).unlockUntilElapsedMillis)
     }
 
     @Test fun `expiry occurs exactly at the fixed unlock deadline`() {
-        assertEquals(OVERRIDE_ACTIVE, EmergencyAccess.advance(unlocked(), at(459_999)).phase)
-        val expired = EmergencyAccess.advance(unlocked(), at(460_000))
+        assertEquals(OVERRIDE_ACTIVE, EmergencyAccess.advance(unlocked(), at(759_999)).phase)
+        val expired = EmergencyAccess.advance(unlocked(), at(760_000))
         assertEquals(BLOCKING, expired.phase)
         assertTrue(expired.used)
         assertNull(expired.unlockUntilElapsedMillis)
     }
 
     @Test fun `one completed override prevents another request in that session`() {
-        val expired = EmergencyAccess.advance(unlocked(), at(460_000))
-        assertThrows(IllegalStateException::class.java) { EmergencyAccess.request(expired, at(470_000)) }
-        assertThrows(IllegalStateException::class.java) { EmergencyAccess.confirm(expired, at(470_000)) }
+        val expired = EmergencyAccess.advance(unlocked(), at(760_000))
+        assertThrows(IllegalStateException::class.java) { EmergencyAccess.request(expired, at(770_000)) }
+        assertThrows(IllegalStateException::class.java) { EmergencyAccess.confirm(expired, at(770_000)) }
     }
 
     @Test fun `confirmation caps access at the remaining morning window`() {
@@ -163,8 +163,14 @@ class EmergencyAccessTest {
 
     @Test fun `same-boot process restore keeps original access expiry`() {
         val restored = unlocked().copy()
-        assertEquals(460_000L, EmergencyAccess.advance(restored, at(300_000)).unlockUntilElapsedMillis)
-        assertEquals(BLOCKING, EmergencyAccess.advance(restored, at(460_000)).phase)
+        assertEquals(760_000L, EmergencyAccess.advance(restored, at(300_000)).unlockUntilElapsedMillis)
+        assertEquals(BLOCKING, EmergencyAccess.advance(restored, at(760_000)).phase)
+    }
+
+    @Test fun `a persisted five-minute grant keeps its original deadline`() {
+        val oldGrant = unlocked().copy(unlockUntilElapsedMillis = 460_000)
+        assertEquals(460_000L, EmergencyAccess.advance(oldGrant, at(300_000)).unlockUntilElapsedMillis)
+        assertEquals(BLOCKING, EmergencyAccess.advance(oldGrant, at(460_000)).phase)
     }
 
     @Test fun `reboot during wait cancels it and requires a fresh wait`() {
@@ -210,7 +216,7 @@ class EmergencyAccessTest {
         val state = EmergencyAccess.cancel(unlocked(), at(200_000))
         assertEquals(OVERRIDE_ACTIVE, state.phase)
         assertTrue(state.used)
-        assertEquals(460_000L, state.unlockUntilElapsedMillis)
+        assertEquals(760_000L, state.unlockUntilElapsedMillis)
     }
 
     @Test fun `deadline arithmetic cannot overflow into an immediate unlock`() {
@@ -226,10 +232,10 @@ class EmergencyAccessTest {
         }
     }
 
-    @Test fun `saved access cannot claim more than five minutes from its anchor`() {
+    @Test fun `saved access cannot claim more than ten minutes from its anchor`() {
         val state = unlocked()
         assertThrows(IllegalArgumentException::class.java) {
-            state.copy(unlockUntilElapsedMillis = state.lastElapsedMillis + 300_001)
+            state.copy(unlockUntilElapsedMillis = state.lastElapsedMillis + 600_001)
         }
     }
 
