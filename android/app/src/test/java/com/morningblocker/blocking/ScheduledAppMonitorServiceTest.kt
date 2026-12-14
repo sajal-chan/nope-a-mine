@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.morningblocker.emergency.AndroidOverrideClock
@@ -14,6 +16,8 @@ import com.morningblocker.emergency.EmergencyPhase
 import com.morningblocker.emergency.OverrideClock
 import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.advanceFrozenSessionRevision
+import com.morningblocker.history.HistoryEvent
+import com.morningblocker.history.HistoryEventType
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
@@ -87,18 +91,31 @@ class ScheduledAppMonitorServiceTest {
         var displayed: RestrictionDecision.Blocked? = null
         var useRealSurface = false
         var realSurface: BlockController? = null
+        internal val historyAttempts = mutableListOf<HistoryEvent>()
+        var failHistory = false
+        var testWindow: AccessibilityWindowInfo? = null
+
+        override fun getWindows(): List<AccessibilityWindowInfo> = listOfNotNull(testWindow)
+
+        internal override fun recordHistoryAttempt(event: HistoryEvent) {
+            if (failHistory) throw IllegalStateException("History unavailable")
+            historyAttempts.add(event)
+        }
 
         override fun readClock(): ClockReading {
             if (clockFails) throw IllegalStateException("Clock unavailable")
             return now
         }
         override fun policyDispatcher(): CoroutineDispatcher = if (useRealPolicy) super.policyDispatcher() else Dispatchers.Unconfined
-        override fun readForegroundPackage(): String? {
+        override fun readForeground(): ForegroundObservation {
             reads++
             if (failRead) throw IllegalStateException("Window snapshot temporarily unavailable")
+            if (testWindow != null) return super.readForeground()
             // Finite churn keeps a broken zero-delay implementation from hanging the test.
-            if (churn && reads <= 40) return if (reads % 2 == 1) "com.instagram.android" else "com.google.android.youtube"
-            return foreground
+            val observed = if (churn && reads <= 40) {
+                if (reads % 2 == 1) "com.instagram.android" else "com.google.android.youtube"
+            } else foreground
+            return ForegroundObservation(observed, isApplicationWindow = true)
         }
         override suspend fun evaluateRestriction(packageName: String?): RestrictionDecision {
             policyOnMain = Looper.myLooper() == Looper.getMainLooper()
@@ -696,10 +713,69 @@ class ScheduledAppMonitorServiceTest {
         assertEquals(EmergencyPhase.OVERRIDE_ACTIVE, runBlocking { service.coordinator().phase() })
     }
 
+    @Test fun `duplicate events and unknown foreground preserve one attempt until a known departure`() = withService { service ->
+        service.onServiceConnected()
+        assertTrue(EnforcementStatus.blocking)
+        event(service)
+        advance(500)
+        service.foreground = null
+        event(service)
+        service.foreground = "com.instagram.android"
+        event(service)
+        assertEquals(1, service.historyAttempts.size)
+
+        service.foreground = "org.example.maps"
+        event(service)
+        service.foreground = "com.instagram.android"
+        event(service)
+        assertEquals(2, service.historyAttempts.size)
+        assertTrue(service.historyAttempts.all {
+            it.type == HistoryEventType.APP_ENTRY_ATTEMPT && it.packageName == "com.instagram.android"
+        })
+        assertNotEquals(service.historyAttempts[0].eventId, service.historyAttempts[1].eventId)
+    }
+
+    @Test fun `history failure leaves blocking active`() = withService { service ->
+        service.failHistory = true
+        service.onServiceConnected()
+        assertTrue(EnforcementStatus.blocking)
+        assertNull(EnforcementStatus.error)
+    }
+
+    @Test fun `system windows are not evidence that a selected app was reopened`() = withService { service ->
+        service.testWindow = applicationWindow("com.instagram.android", AccessibilityWindowInfo.TYPE_APPLICATION)
+        service.onServiceConnected()
+        service.testWindow = applicationWindow("com.android.systemui", AccessibilityWindowInfo.TYPE_SYSTEM)
+        event(service)
+        service.testWindow = applicationWindow("com.instagram.android", AccessibilityWindowInfo.TYPE_APPLICATION)
+        event(service)
+        assertEquals(1, service.historyAttempts.size)
+    }
+
+    @Test fun `override expiry without re entry does not count another attempt`() = withService { service ->
+        service.grant = grantFor(1_000)
+        service.onServiceConnected()
+        assertFalse(EnforcementStatus.blocking)
+        service.grant = null
+        event(service)
+        assertTrue(EnforcementStatus.blocking)
+        assertTrue(service.historyAttempts.isEmpty())
+    }
+
     private fun event(service: Service) {
         @Suppress("DEPRECATION")
         service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED))
     }
+
+    @Suppress("DEPRECATION")
+    private fun applicationWindow(packageName: String, type: Int): AccessibilityWindowInfo =
+        AccessibilityWindowInfo.obtain().also { window ->
+            shadowOf(window).apply {
+                setType(type)
+                setFocused(true)
+                setRoot(AccessibilityNodeInfo.obtain().apply { this.packageName = packageName })
+            }
+        }
     private fun advance(milliseconds: Long) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(milliseconds)) }
     private fun awaitResult(advanceMillis: Long = 0, done: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000L

@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
+import com.morningblocker.MainApplication
 import com.morningblocker.emergency.AndroidOverrideClock
 import com.morningblocker.emergency.EnforcementVersion
 import com.morningblocker.emergency.RuntimeCommand
@@ -16,6 +17,9 @@ import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.enforcementVersion
 import com.morningblocker.emergency.trustedEmergencyCoordinator
 import com.morningblocker.emergency.witnessSessionExit
+import com.morningblocker.history.HistoryEntryTracker
+import com.morningblocker.history.HistoryEvent
+import com.morningblocker.history.reportHistoryFailure
 import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.RestrictionSession
@@ -49,6 +53,7 @@ open class AppMonitorService : AccessibilityService() {
     private var nextRecoveryDelay = 0
     private var serviceError: String? = null
     private var foregroundFailure: String? = null
+    private val historyEntries = HistoryEntryTracker()
     private val refresh = Runnable { refreshForeground() }
 
     protected open fun readClock(): ClockReading = AndroidSessionClock().read()
@@ -110,20 +115,26 @@ open class AppMonitorService : AccessibilityService() {
     )
 
     /** Inspect package metadata only, never node text or children. Ignore our own overlay window. */
-    protected open fun readForegroundPackage(): String? {
+    protected open fun readForeground(): ForegroundObservation {
         val foreground = windows.firstOrNull {
             it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && it.isFocused
         } ?: windows.firstOrNull {
             it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && it.isActive
         }
-        val root = foreground?.root ?: rootInActiveWindow ?: return null
+        val windowRoot = foreground?.root
+        val root = windowRoot ?: rootInActiveWindow ?: return ForegroundObservation(null)
         return try {
-            root.packageName?.toString()
+            ForegroundObservation(
+                root.packageName?.toString(),
+                isApplicationWindow = windowRoot != null && foreground.type == AccessibilityWindowInfo.TYPE_APPLICATION,
+            )
         } finally {
             @Suppress("DEPRECATION")
             root.recycle()
         }
     }
+
+    protected data class ForegroundObservation(val packageName: String?, val isApplicationWindow: Boolean = false)
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
@@ -136,7 +147,7 @@ open class AppMonitorService : AccessibilityService() {
         val current = gate ?: return
         val serviceScope = scope ?: return
         releaseExpiredBlock(current)
-        val observed = observeForeground(current)
+        val observed = observeForeground(current).packageName
         checkRememberedGrant(current, observed)
         // A slow DataStore operation must neither block Android callbacks nor overlap another
         // policy transaction. The periodic callback still checks navigation/expiry while it waits.
@@ -152,8 +163,8 @@ open class AppMonitorService : AccessibilityService() {
                 if (token != generation || gate !== current) return@launch
                 releaseExpiredBlock(current)
                 val latest = observeForeground(current)
-                checkRememberedGrant(current, latest)
-                if (latest != observed) {
+                checkRememberedGrant(current, latest.packageName)
+                if (latest.packageName != observed) {
                     unresolved = true
                     return@launch
                 }
@@ -167,7 +178,7 @@ open class AppMonitorService : AccessibilityService() {
                     // A grant can end between the storage read and main-thread delivery.
                     if (decision is RestrictionDecision.Allowed && decision.grant != null) {
                         rememberedGrant = RememberedGrant(decision.session, decision.grant, version, expired = true)
-                        checkRememberedGrant(current, latest)
+                        checkRememberedGrant(current, latest.packageName)
                     }
                     unresolved = true
                     return@launch
@@ -177,6 +188,7 @@ open class AppMonitorService : AccessibilityService() {
                 unresolved = !current.applyDecision(decision)
                 EnforcementStatus.blocking = current.isBlocking
                 if (foregroundFailure != null) reportError(foregroundFailure!!)
+                observeHistory(decision, latest)
             } catch (error: CancellationException) {
                 if (token == generation && gate === current) {
                     recoverKnownPresentation(current)
@@ -201,9 +213,11 @@ open class AppMonitorService : AccessibilityService() {
         if (job.isActive) scheduleRefresh()
     }
 
-    private fun observeForeground(current: ForegroundGate): String? = try {
-        val observed = readForegroundPackage()
+    private fun observeForeground(current: ForegroundGate): ForegroundObservation = try {
+        val observation = readForeground()
+        val observed = observation.packageName
         foregroundFailure = null
+        if (observation.isApplicationWindow) historyEntries.noteForeground(observed)
         // The visible session already tells us which apps it can cover. Do not leave its
         // overlay on an unrelated app while persistence is pending. Unknown windows retain it.
         val shown = current.displayedBlock
@@ -213,12 +227,40 @@ open class AppMonitorService : AccessibilityService() {
             current.close()
             EnforcementStatus.blocking = false
         }
-        observed
+        observation
     } catch (error: RuntimeException) {
         foregroundFailure = "Foreground detection unavailable: ${error.javaClass.simpleName}"
         reportError(foregroundFailure!!)
         Log.e("MorningBlocker", "Foreground detection failed", error)
-        null
+        ForegroundObservation(null)
+    }
+
+    private fun observeHistory(decision: RestrictionDecision, observation: ForegroundObservation) {
+        if (decision == RestrictionDecision.Inactive) {
+            historyEntries.reset()
+            return
+        }
+        val packageName = observation.packageName
+        if (!observation.isApplicationWindow || packageName.isNullOrBlank()) return
+        try {
+            when (decision) {
+                is RestrictionDecision.Blocked ->
+                    historyEntries.observe(
+                        decision.session.identity, decision.packageName, true, readClock().instant.toEpochMilli(),
+                    )?.let(::recordHistoryAttempt)
+                is RestrictionDecision.Allowed -> {
+                    // An entry during a grant is already observed when enforcement resumes.
+                    historyEntries.noteAllowedEntry(decision.session.identity, packageName)
+                }
+                RestrictionDecision.Inactive, is RestrictionDecision.UnknownForeground -> Unit
+            }
+        } catch (error: RuntimeException) {
+            reportHistoryFailure("Recording blocked-app entry", error)
+        }
+    }
+
+    internal open fun recordHistoryAttempt(event: HistoryEvent) {
+        (application as? MainApplication)?.historyCapture?.recordAttempt(event)
     }
 
     private fun sessionIsCurrent(session: RestrictionSession): Boolean {
@@ -292,7 +334,7 @@ open class AppMonitorService : AccessibilityService() {
 
     private fun recoverKnownPresentation(current: ForegroundGate) {
         releaseExpiredBlock(current)
-        val observed = observeForeground(current)
+        val observed = observeForeground(current).packageName
         // A failed refresh cannot continue granting access from an earlier snapshot.
         rememberedGrant?.expired = true
         checkRememberedGrant(current, observed)
@@ -367,6 +409,7 @@ open class AppMonitorService : AccessibilityService() {
         gate?.close()
         gate = null
         rememberedGrant = null
+        historyEntries.reset()
         EnforcementStatus.blocking = false
         EnforcementStatus.connected = false
     }
