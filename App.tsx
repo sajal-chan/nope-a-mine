@@ -11,7 +11,7 @@ import {
 } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import SetupScreen from './src/screens/SetupScreen';
-import EmergencyAccessCountdown from './src/screens/EmergencyAccessCountdown';
+import DashboardScreen from './src/screens/DashboardScreen';
 import ScheduleSettings from './src/screens/ScheduleSettings';
 import { blocking } from './src/native/BlockingModule';
 
@@ -37,18 +37,10 @@ function Dashboard({
   navigation,
 }: NativeStackScreenProps<Routes, 'Dashboard'>): React.JSX.Element {
   return (
-    <SafeAreaView>
-      <Text>Morning Blocker</Text>
-      <EmergencyAccessCountdown />
-      <Button
-        title="Accessibility access"
-        onPress={() => navigation.navigate('Permissions')}
-      />
-      <Button
-        title="Apps and schedule"
-        onPress={() => navigation.navigate('Schedule')}
-      />
-    </SafeAreaView>
+    <DashboardScreen
+      openPermissions={() => navigation.navigate('Permissions')}
+      openSchedule={() => navigation.navigate('Schedule')}
+    />
   );
 }
 
