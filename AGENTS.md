@@ -46,7 +46,7 @@ Validate current Android API behavior and Google Play requirements using officia
 - Morning sessions follow current local hours and time zone; do not preserve remaining duration across clock changes. Clock changes are an accepted bypass limitation. First-time setup inside an active window starts immediately. Monotonic countdowns are reserved for emergency waiting/access, not morning-session duration.
 - Once a session starts, freeze its effective policy. Edits apply to the next eligible session, never immediately bypass the active one.
 - Blocking UI is minimal: “Not right now.”, the blocked app and scheduled unlock time, and emergency-access action when implemented. No motivation, gamification, or unnecessary interactions.
-- Emergency access requires a 60-second wait and explicit confirmation, then allows all selected apps for at most five minutes and never past session end.
+- Emergency access requires a 60-second wait and explicit confirmation, then allows all selected apps for at most ten minutes and never past session end.
 - Permit one completed override per session. Cancellation does not consume it. Closing/reopening the UI must not reset the wait or extend access.
 - Kotlin persists and enforces deadlines. Use monotonic elapsed time within a boot session. On reboot, cancel pending requests and end active overrides conservatively; preserve the completed-override usage limit for that session.
 - Derive states from policy, native timestamps, permissions, and events: `INACTIVE`, `BLOCKING`, `WAITING`, `READY_TO_UNLOCK`, `OVERRIDE_ACTIVE`. Report enforcement unavailability when required permissions are missing.

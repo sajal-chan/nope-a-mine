@@ -312,12 +312,12 @@ class TrustedEmergencyCoordinatorTest {
             assertEquals(true, (ready["actions"] as Map<*, *>)["confirm"])
             val active = coordinator.encodedRuntime(RuntimeCommand.CONFIRM) { true to null }
             assertEquals("OVERRIDE_ACTIVE", active["phase"])
-            assertEquals(300_000.0, (active["remaining"] as Map<*, *>)["accessMillis"])
+            assertEquals(600_000.0, (active["remaining"] as Map<*, *>)["accessMillis"])
             assertEquals(true, active["used"])
             files.elapsed += 1_000
             val duplicateConfirm = coordinator.encodedRuntime(RuntimeCommand.CONFIRM) { true to null }
-            assertEquals(299_000.0, (duplicateConfirm["remaining"] as Map<*, *>)["accessMillis"])
-            files.elapsed += 298_999
+            assertEquals(599_000.0, (duplicateConfirm["remaining"] as Map<*, *>)["accessMillis"])
+            files.elapsed += 598_999
             assertEquals(1.0, (coordinator.encodedRuntime(RuntimeCommand.STATUS) { true to null }["remaining"] as Map<*, *>)["accessMillis"])
             files.elapsed++
             assertEquals("BLOCKING", coordinator.encodedRuntime(RuntimeCommand.STATUS) { true to null }["phase"])

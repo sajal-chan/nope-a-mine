@@ -400,3 +400,11 @@ The full `jest --runInBand --watchman=false --roots __tests__ --testTimeout=6000
 The navigation draft is stacked behind the emergency phone check. Physical app launch, back navigation and permission settings return remain pending. Unsaved drafts are protected when navigating away within the app and remain in memory during the process lifetime.
 
 The `returns to the existing dashboard across repeated permission visits` regression failed before the route repair. The real navigator held six alternating permission and dashboard entries after two revisits, where the expected stack contained one dashboard. Continuing with `popTo('Dashboard')` now returns to the existing route or replaces first setup. The focused navigation suite passed four tests and the full Jest suite passed 41 tests across four suites. TypeScript and ESLint passed again. The Android source and manifest remained at the previously assembled revision. [React Navigation stack action](https://reactnavigation.org/docs/stack-actions/#popto)
+
+## Ten-minute emergency access and countdown (2026-12-14)
+
+The user reported that emergency access worked on the phone and requested ten minutes with a timer. The report did not include timed results for the new limit.
+
+The focused `gradlew.bat :app:testDebugUnitTest --tests '*EmergencyAccessTest' -PreactNativeArchitectures=arm64-v8a` run failed seven revised assertions with the existing five-minute implementation. Focused Jest also failed because the bridge rejected a 600,000 ms response and the dashboard had no countdown. The updated tests check exact expiry, the morning-end cap, same-boot recovery, preservation of an earlier five-minute grant's deadline, and the visible countdown clearing when native state returns to blocking.
+
+`gradlew.bat :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a` passed with 290 native tests and zero failures, errors or skips. `jest --runInBand --watchman=false --roots __tests__ --testTimeout=60000` passed 42 tests across four suites. The 60-second request wait and one-use session limit still apply. Physical testing of the new grant duration and dashboard display remains pending.
