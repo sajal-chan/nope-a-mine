@@ -4,6 +4,8 @@
 
 EmergencyAccess is a pure Kotlin state machine. EmergencyRepository persists its transitions using Preferences DataStore, and the native restriction engine uses the recovered state to enforce confirmed grants. The Android blocking screen provides request, cancel and confirmation controls through the native coordinator. The Android service reevaluates access while selected apps stay foreground and React Native is closed. The standalone `1.1-scheduling` APK predates this integration.
 
+The dashboard reads the remaining duration from native state while the grant is active. It refreshes on return to the app and stops polling when the dashboard leaves focus. An existing grant keeps its saved deadline when the app updates.
+
 ## Inputs and state
 
 - EmergencyContext supplies a stable native session ID, elapsed realtime and boot count, and remaining milliseconds in the current morning window. Zero remaining means outside that window.
@@ -19,7 +21,7 @@ Morning hours continue to follow local wall time. Emergency countdowns use monot
 | --- | --- |
 | Request during blocking with unused allowance | WAITING with a fixed 60-second deadline. |
 | Waiting deadline reached | READY_TO_UNLOCK; apps remain restricted. |
-| Explicit confirmation when ready | OVERRIDE_ACTIVE for at most five minutes, capped at remaining morning time; mark allowance used. |
+| Explicit confirmation when ready | OVERRIDE_ACTIVE for at most ten minutes, capped at remaining morning time; mark allowance used. |
 | Cancel waiting/ready request | Return to BLOCKING without consuming allowance. A new request starts a full wait. |
 | Repeat request/confirmation | Do not reset the wait or extend active access. |
 | Access deadline reached | Return to BLOCKING; used flag remains true. |

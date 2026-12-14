@@ -613,7 +613,7 @@ class ScheduledAppMonitorServiceTest {
         assertFalse(EnforcementStatus.blocking)
 
         service.onUnbind(Intent())
-        advance(300_000)
+        advance(600_000)
         val completed = service.completed
         service.onServiceConnected()
         awaitResult { service.completed > completed }

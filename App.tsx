@@ -11,6 +11,7 @@ import {
 } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import SetupScreen from './src/screens/SetupScreen';
+import EmergencyAccessCountdown from './src/screens/EmergencyAccessCountdown';
 import ScheduleSettings from './src/screens/ScheduleSettings';
 import { blocking } from './src/native/BlockingModule';
 
@@ -38,6 +39,7 @@ function Dashboard({
   return (
     <SafeAreaView>
       <Text>Morning Blocker</Text>
+      <EmergencyAccessCountdown />
       <Button
         title="Accessibility access"
         onPress={() => navigation.navigate('Permissions')}

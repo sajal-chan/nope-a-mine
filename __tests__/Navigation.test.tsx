@@ -1,5 +1,5 @@
 ﻿import React from 'react';
-import { Button, Text } from 'react-native';
+import { AppState, Button, Text } from 'react-native';
 import { act, create, ReactTestRenderer } from 'react-test-renderer';
 import App from '../App';
 import { blocking } from '../src/native/BlockingModule';
@@ -23,6 +23,7 @@ jest.mock('@react-navigation/native', () => {
 jest.mock('../src/native/BlockingModule', () => ({
   blocking: {
     getStatus: jest.fn(),
+    getRuntimeSnapshot: jest.fn(),
     openAccessibilitySettings: jest.fn(),
     getScheduleConfiguration: jest.fn(),
     saveScheduleConfiguration: jest.fn(),
@@ -139,4 +140,61 @@ it('returns to the existing dashboard across repeated permission visits', async 
   expect(mockNavigationState?.routes.map(route => route.name)).toEqual([
     'Dashboard',
   ]);
+});
+
+it('shows the native emergency countdown until the grant ends', async () => {
+  jest.useFakeTimers();
+  const originalAppState = AppState.currentState;
+  AppState.currentState = 'active';
+  try {
+    const policy = {
+      startTime: '06:00',
+      endTime: '09:00',
+      weekdays: [1],
+      packages: ['com.instagram.android'],
+    };
+    const activeSnapshot = {
+      revision: '1',
+      phase: 'OVERRIDE_ACTIVE' as const,
+      enforcement: { available: true, reason: null },
+      policy,
+      activeSession: { ...policy, date: '2026-12-14' },
+      effectiveFrom: null,
+      changesDeferred: false,
+      nextSession: null,
+      used: true,
+      actions: { request: false, confirm: false, cancel: false },
+      remaining: {
+        sessionMillis: 900_000,
+        waitMillis: 0,
+        accessMillis: 600_000,
+      },
+    };
+    jest
+      .mocked(blocking.getRuntimeSnapshot)
+      .mockResolvedValueOnce(activeSnapshot)
+      .mockResolvedValueOnce({
+        ...activeSnapshot,
+        revision: '2',
+        remaining: { ...activeSnapshot.remaining, accessMillis: 599_000 },
+      })
+      .mockResolvedValue({
+        ...activeSnapshot,
+        revision: '3',
+        phase: 'BLOCKING',
+        remaining: { ...activeSnapshot.remaining, accessMillis: 0 },
+      });
+    await act(async () => {
+      tree = create(<App />);
+    });
+    await press('Continue to dashboard');
+    expect(text()).toContain('Emergency access remaining: 10:00');
+    await act(async () => jest.advanceTimersByTime(1_000));
+    expect(text()).toContain('Emergency access remaining: 9:59');
+    await act(async () => jest.advanceTimersByTime(1_000));
+    expect(text()).not.toContain('Emergency access remaining');
+  } finally {
+    AppState.currentState = originalAppState;
+    jest.useRealTimers();
+  }
 });

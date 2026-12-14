@@ -162,8 +162,8 @@ class EmergencyRepositoryTest {
         granted(repository(first))
         time(300_000)
         val second = repository(reopened(first, file))
-        assertEquals(460_000L, second.status().unlockUntilElapsedMillis)
-        time(460_000)
+        assertEquals(760_000L, second.status().unlockUntilElapsedMillis)
+        time(760_000)
         val expired = second.status()
         assertEquals(BLOCKING, expired.phase)
         assertTrue(expired.used)
@@ -175,7 +175,7 @@ class EmergencyRepositoryTest {
         val first = open(file)
         granted(repository(first))
         time(200_000)
-        assertEquals(460_000L, repository(reopened(first, file)).confirm().unlockUntilElapsedMillis)
+        assertEquals(760_000L, repository(reopened(first, file)).confirm().unlockUntilElapsedMillis)
     }
 
     @Test fun `cancellation persists without consumption and retry requires a new full wait`() = runBlocking<Unit> {
@@ -260,7 +260,7 @@ class EmergencyRepositoryTest {
         repo.request()
         counter.set(160_000)
         val states = (1..12).map { async { repo.confirm() } }.awaitAll()
-        assertTrue(states.all { it.phase == OVERRIDE_ACTIVE && it.used && it.unlockUntilElapsedMillis == 460_000L })
+        assertTrue(states.all { it.phase == OVERRIDE_ACTIVE && it.used && it.unlockUntilElapsedMillis == 760_000L })
     }
 
     @Test fun `morning window ending cancels pending request without using allowance`() = runBlocking<Unit> {
@@ -321,7 +321,7 @@ class EmergencyRepositoryTest {
         val store = open()
         val repo = repository(store)
         granted(repo)
-        time(460_000)
+        time(760_000)
         assertTrue(repo.status().used)
         store.data.edit { it[stringSetPreferencesKey("override_used_sessions")] = emptySet() }
         expectFailure<CorruptionException> { repo.status() }
