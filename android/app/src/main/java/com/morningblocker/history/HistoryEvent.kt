@@ -63,6 +63,18 @@ internal data class HistoryEvent(
 internal class HistoryEntryTracker {
     private var lastForeground: Pair<String, String>? = null
 
+    fun noteForeground(packageName: String?) {
+        if (!packageName.isNullOrBlank() && lastForeground?.second != packageName) reset()
+    }
+
+    fun noteAllowedEntry(sessionId: String, packageName: String) {
+        lastForeground = sessionId to packageName
+    }
+
+    fun reset() {
+        lastForeground = null
+    }
+
     fun observe(sessionId: String, packageName: String, selected: Boolean, observedAt: Long): HistoryEvent? {
         val foreground = sessionId to packageName
         if (lastForeground == foreground) return null

@@ -7,8 +7,14 @@ import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.morningblocker.blocking.BlockingPackage
+import com.morningblocker.history.HistoryCapture
+import com.morningblocker.history.HistoryDatabase
+import com.morningblocker.storage.policyHistoryJournal
 
 class MainApplication : Application(), ReactApplication {
+
+  internal lateinit var historyCapture: HistoryCapture
+    private set
 
   override val reactHost: ReactHost by lazy {
     getDefaultReactHost(
@@ -22,6 +28,7 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    historyCapture = HistoryCapture(policyHistoryJournal(this)) { HistoryDatabase.open(this).store() }
     loadReactNative(this)
   }
 }

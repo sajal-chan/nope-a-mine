@@ -3,6 +3,7 @@ package com.morningblocker.storage
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.preferences.core.*
+import com.morningblocker.history.recordSessionHistory
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
 import com.morningblocker.scheduling.ClockReading
@@ -93,9 +94,10 @@ class PolicyRepository(
         val session: RestrictionSession? = null,
     )
 
-    private fun captureState(preferences: Preferences, now: ClockReading): SavedState {
+    private fun captureState(preferences: MutablePreferences, now: ClockReading): SavedState {
         val saved = decodeState(preferences)
         val resolved = recoverState(saved, now)
+        recordSessionHistory(preferences, saved.session, resolved.session, now)
         if (resolved !== saved) onSessionCapture()
         return resolved
     }
