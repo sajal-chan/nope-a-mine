@@ -33,6 +33,10 @@ jest.mock('../src/native/BlockingModule', () => ({
   },
 }));
 
+jest.mock('../src/native/History', () => ({
+  history: { recent: jest.fn().mockResolvedValue({ events: [], next: null }) },
+}));
+
 let tree: ReactTestRenderer;
 const press = async (title: string) => {
   await act(async () =>
@@ -112,6 +116,16 @@ it('opens the dashboard for a returning saved configuration', async () => {
       .findAllByType(Button)
       .some(node => node.props.title === 'Accessibility access'),
   ).toBe(true);
+});
+
+it('opens local history from the dashboard', async () => {
+  await act(async () => {
+    tree = create(<App />);
+  });
+  await press('Continue to dashboard');
+  await press('History');
+  expect(text()).toContain('No history recorded yet');
+  expect(mockNavigationState?.routes.slice(-1)[0]?.name).toBe('History');
 });
 
 it('keeps an unfinished draft when navigating back until discard is confirmed', async () => {

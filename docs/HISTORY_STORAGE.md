@@ -39,3 +39,6 @@ Permission observations enter a small native queue before being journaled. A pro
 ## Reads
 
 Request 1 to 50 events per page through the suspending native store. Room executes database work off the caller's looper. Pages sort by occurrence time descending, then event ID descending to break ties. Pass the returned cursor to continue. Paging can see new older rows appended between requests. Refresh the first page to pick up newer rows. Database failures propagate to the caller as errors, with an empty result reserved for a successful empty query.
+
+
+Open **History** from the dashboard to view the on-device log. The screen reads 20 events per page and uses the native cursor to load earlier entries. Refresh starts from the newest available records. A failed page can be retried without discarding the entries already displayed. App entries identify the app and blocking session. Delayed session completions show the scheduled end and the separate recorded time. Accessibility events show when the app observed the state because the exact change time may be unknown.

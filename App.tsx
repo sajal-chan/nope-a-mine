@@ -12,12 +12,14 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import SetupScreen from './src/screens/SetupScreen';
 import DashboardScreen from './src/screens/DashboardScreen';
+import HistoryScreen from './src/screens/HistoryScreen';
 import ScheduleSettings from './src/screens/ScheduleSettings';
 import { blocking } from './src/native/BlockingModule';
 
 type Routes = {
   Permissions: undefined;
   Dashboard: undefined;
+  History: undefined;
   Schedule: undefined;
 };
 const Stack = createNativeStackNavigator<Routes>();
@@ -38,6 +40,7 @@ function Dashboard({
 }: NativeStackScreenProps<Routes, 'Dashboard'>): React.JSX.Element {
   return (
     <DashboardScreen
+      openHistory={() => navigation.navigate('History')}
       openPermissions={() => navigation.navigate('Permissions')}
       openSchedule={() => navigation.navigate('Schedule')}
     />
@@ -109,6 +112,7 @@ export default function App(): React.JSX.Element {
             options={{ title: 'Accessibility access' }}
           />
           <Stack.Screen name="Dashboard" component={Dashboard} />
+          <Stack.Screen name="History" component={HistoryScreen} />
           <Stack.Screen
             name="Schedule"
             component={ScheduleScreen}

@@ -18,6 +18,8 @@ class MainApplication : Application(), ReactApplication {
   internal lateinit var historyCapture: HistoryCapture
     private set
 
+  internal val historyStore by lazy { HistoryDatabase.open(this).store() }
+
   override val reactHost: ReactHost by lazy {
     getDefaultReactHost(
       context = applicationContext,
@@ -33,7 +35,7 @@ class MainApplication : Application(), ReactApplication {
     historyCapture = HistoryCapture(
       policyHistoryJournal(this),
       HistoryJournal(emergencyDataStore(this)),
-    ) { HistoryDatabase.open(this).store() }
+    ) { historyStore }
     loadReactNative(this)
   }
 }
