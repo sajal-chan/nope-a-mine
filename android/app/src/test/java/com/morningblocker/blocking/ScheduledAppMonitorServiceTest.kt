@@ -1,6 +1,7 @@
 package com.morningblocker.blocking
 
 import android.app.Application
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Looper
 import android.os.SystemClock
@@ -18,6 +19,7 @@ import com.morningblocker.emergency.TrustedEmergencyCoordinator
 import com.morningblocker.emergency.advanceFrozenSessionRevision
 import com.morningblocker.history.HistoryEvent
 import com.morningblocker.history.HistoryEventType
+import com.morningblocker.history.PermissionObservation
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
@@ -92,6 +94,12 @@ class ScheduledAppMonitorServiceTest {
         var useRealSurface = false
         var realSurface: BlockController? = null
         internal val historyAttempts = mutableListOf<HistoryEvent>()
+        internal val permissionObservations = mutableListOf<PermissionObservation>()
+
+        internal override fun recordPermissionObservation(observation: PermissionObservation) {
+            permissionObservations.add(observation)
+        }
+
         var failHistory = false
         var testWindow: AccessibilityWindowInfo? = null
 
@@ -159,6 +167,29 @@ class ScheduledAppMonitorServiceTest {
                 override fun hide() { hides++ }
             }
         }
+    }
+
+    @Test fun `native lifecycle and settings distinguish disconnect disable and reconnect`() {
+        val service = Robolectric.buildService(Service::class.java).create().get()
+        val resolver = service.contentResolver
+        val component = ComponentName(service, AppMonitorService::class.java).flattenToString()
+        Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+        Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, component)
+        service.onServiceConnected()
+        service.onServiceConnected()
+        service.onUnbind(Intent())
+        service.onServiceConnected()
+        Settings.Secure.putString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, "")
+        service.onUnbind(Intent())
+        service.onDestroy()
+
+        assertEquals(
+            listOf(PermissionObservation.CONNECTED, PermissionObservation.CONNECTED, PermissionObservation.DISCONNECTED,
+                PermissionObservation.CONNECTED, PermissionObservation.DISABLED),
+            service.permissionObservations,
+        )
+        assertEquals(PermissionObservation.DISABLED, observedAccessibility(service))
+        assertFalse(EnforcementStatus.connected)
     }
 
     @Test fun `service uses selected YouTube rather than a hardcoded Instagram gate`() = withService { service ->

@@ -3,6 +3,7 @@ package com.morningblocker.storage
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.preferences.core.*
+import com.morningblocker.history.isEmptyApartFromPermissionHistory
 import com.morningblocker.history.recordSessionHistory
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.scheduling.RestrictionSession
@@ -116,7 +117,7 @@ class PolicyRepository(
     }
 
     private fun decodeState(preferences: Preferences): SavedState {
-        if (preferences.asMap().isEmpty()) return SavedState(null)
+        if (preferences.isEmptyApartFromPermissionHistory()) return SavedState(null)
         return try {
             val version = requireNotNull(preferences[SCHEMA]) { "Missing policy schema" }
             if (version != CURRENT_SCHEMA) throw IOException("Unsupported saved policy schema: $version")

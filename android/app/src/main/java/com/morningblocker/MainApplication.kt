@@ -7,8 +7,10 @@ import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.morningblocker.blocking.BlockingPackage
+import com.morningblocker.emergency.emergencyDataStore
 import com.morningblocker.history.HistoryCapture
 import com.morningblocker.history.HistoryDatabase
+import com.morningblocker.history.HistoryJournal
 import com.morningblocker.storage.policyHistoryJournal
 
 class MainApplication : Application(), ReactApplication {
@@ -28,7 +30,10 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
-    historyCapture = HistoryCapture(policyHistoryJournal(this)) { HistoryDatabase.open(this).store() }
+    historyCapture = HistoryCapture(
+      policyHistoryJournal(this),
+      HistoryJournal(emergencyDataStore(this)),
+    ) { HistoryDatabase.open(this).store() }
     loadReactNative(this)
   }
 }

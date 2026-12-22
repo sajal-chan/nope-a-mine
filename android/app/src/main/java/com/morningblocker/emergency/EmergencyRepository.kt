@@ -3,6 +3,9 @@ package com.morningblocker.emergency
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.CorruptionException
 import androidx.datastore.preferences.core.*
+import com.morningblocker.history.HistoryEvent
+import com.morningblocker.history.HistoryEventType
+import com.morningblocker.history.enqueue
 import java.io.IOException
 
 /** All commands, context sampling, recovery, and usage updates are serialized in one store. */
@@ -10,6 +13,7 @@ internal data class EmergencySample(
     val sessionId: String?,
     val clock: OverrideClock,
     val remainingMillis: Long,
+    val observedAt: Long = System.currentTimeMillis(),
 )
 
 internal fun interface EmergencySampleProvider {
@@ -96,6 +100,17 @@ class EmergencyRepository private constructor(
                 }
                 val used = if (next.used) record.usedSessions + next.sessionId else record.usedSessions
                 encode(preferences, next, used)
+                if (recovered.phase != next.phase) {
+                    val eventType = when (currentCommand) {
+                        Command.REQUEST -> HistoryEventType.EMERGENCY_REQUESTED
+                        Command.CONFIRM -> HistoryEventType.EMERGENCY_COMPLETED
+                        Command.CANCEL -> HistoryEventType.EMERGENCY_CANCELLED
+                        Command.STATUS -> null
+                    }
+                    eventType?.let {
+                        preferences.enqueue(HistoryEvent.observed(it, next.sessionId, current.observedAt))
+                    }
+                }
             }
             rejection?.let { throw it }
             val result = decode(updated).state ?: return null

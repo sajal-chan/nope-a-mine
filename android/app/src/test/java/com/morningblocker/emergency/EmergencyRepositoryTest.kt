@@ -5,6 +5,10 @@ import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import com.morningblocker.emergency.EmergencyPhase.*
+import com.morningblocker.history.HistoryDelivery
+import com.morningblocker.history.HistoryEvent
+import com.morningblocker.history.HistoryEventType.*
+import com.morningblocker.history.HistoryJournal
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
@@ -44,6 +48,74 @@ class EmergencyRepositoryTest {
     private suspend inline fun <reified T : Throwable> expectFailure(block: suspend () -> Unit) {
         try { block() } catch (error: Throwable) { if (error is T) return; throw error }
         throw AssertionError("Expected ${T::class.java.simpleName}")
+    }
+
+    @Test fun `committed commands are journaled once and survive reopen and retry`() = runBlocking<Unit> {
+        val file = File(temporary.root, "emergency.preferences_pb")
+        val first = open(file)
+        val repo = repository(first)
+        repo.request()
+        repo.request()
+        repo.cancel()
+        repo.cancel()
+        time(110_000)
+        repo.request()
+        time(170_000)
+        repo.confirm()
+        repo.confirm()
+
+        val second = reopened(first, file)
+        val journal = HistoryJournal(second.data)
+        val events = journal.pending(16)
+        assertEquals(
+            mapOf(EMERGENCY_REQUESTED to 2, EMERGENCY_CANCELLED to 1, EMERGENCY_COMPLETED to 1),
+            events.groupingBy { it.type }.eachCount(),
+        )
+        assertEquals(4, events.map { it.eventId }.toSet().size)
+        assertTrue(events.all { it.sessionId == now.sessionId })
+
+        val inserted = mutableMapOf<String, HistoryEvent>()
+        val delivery = HistoryDelivery(journal) { event ->
+            if (event.type == EMERGENCY_COMPLETED) throw IOException("Room unavailable")
+            inserted.putIfAbsent(event.eventId, event) == null
+        }
+        expectFailure<IOException> { delivery.drainBatch() }
+        time(1_000, boot = 8)
+        assertTrue(repository(second).status().used)
+        assertEquals(BLOCKING, repository(second).status().phase)
+        val third = reopened(second, file)
+        val retried = HistoryDelivery(HistoryJournal(third.data)) { event ->
+            inserted.putIfAbsent(event.eventId, event) == null
+        }
+        assertEquals(events.size - inserted.size, retried.drainBatch())
+        assertEquals(events.toSet(), inserted.values.toSet())
+        assertEquals(0, retried.drainBatch())
+    }
+
+    @Test fun `failed confirmation cannot produce a completion or consume the allowance`() = runBlocking<Unit> {
+        val store = open()
+        var fail = false
+        val failing = object : DataStore<Preferences> {
+            override val data = store.data.data
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                store.data.updateData { current ->
+                    val next = transform(current)
+                    if (fail) throw IOException("Commit failed")
+                    next
+                }
+        }
+        val repo = EmergencyRepository(failing) { now }
+        repo.request()
+        expectFailure<InvalidEmergencyTransitionException> { repo.confirm() }
+        time(160_000)
+        fail = true
+        expectFailure<IOException> { repo.confirm() }
+        fail = false
+        assertFalse(repo.status().used)
+        val journal = HistoryJournal(store.data)
+        assertEquals(listOf(EMERGENCY_REQUESTED), journal.pending(16).map { it.type })
+        repo.confirm()
+        assertEquals(1, journal.pending(16).count { it.type == EMERGENCY_COMPLETED })
     }
 
     @Test fun `fresh repository starts with unused allowance`() = runBlocking<Unit> {
