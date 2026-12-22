@@ -1,6 +1,12 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+apply plugin: "com.google.devtools.ksp"
+apply plugin: "androidx.room"
+
+room {
+    schemaDirectory("$projectDir/schemas")
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -111,6 +117,8 @@ android {
 
 dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.1")
+    implementation("androidx.room:room-runtime:${rootProject.ext.roomVersion}")
+    ksp("androidx.room:room-compiler:${rootProject.ext.roomVersion}")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     testImplementation("junit:junit:4.13.2")
