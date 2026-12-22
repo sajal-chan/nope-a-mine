@@ -8,6 +8,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.morningblocker.MainApplication
+import com.morningblocker.history.HistoryReadAccess
 import com.morningblocker.storage.policyRepository
 import com.morningblocker.emergency.trustedEmergencyCoordinator
 import com.morningblocker.emergency.RuntimeCommand
@@ -21,6 +23,24 @@ class BlockingModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     private val configuration by lazy { ScheduleConfigurationAccess(policyRepository(reactApplicationContext)) }
     private val coordinator by lazy { trustedEmergencyCoordinator(reactApplicationContext) }
     override fun getName() = "Blocking"
+
+    @ReactMethod
+    fun getHistoryPage(limit: Double, before: ReadableMap?, promise: Promise) {
+        configurationScope.launch {
+            try {
+                val application = reactApplicationContext.applicationContext as MainApplication
+                val page = HistoryReadAccess(application.historyStore).read(limit, before)
+                ensureActive()
+                promise.resolve(Arguments.makeNativeMap(page))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: IllegalArgumentException) {
+                promise.reject("INVALID_HISTORY_PAGE", error.message, error)
+            } catch (error: Exception) {
+                promise.reject("HISTORY_UNAVAILABLE", "Cannot read local history", error)
+            }
+        }
+    }
 
     @ReactMethod
     fun getScheduleConfiguration(promise: Promise) = configurationOperation(promise) { configuration.read() }

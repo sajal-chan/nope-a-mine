@@ -47,9 +47,11 @@ function message(error: unknown): string {
 }
 
 export default function DashboardScreen({
+  openHistory,
   openPermissions,
   openSchedule,
 }: {
+  openHistory: () => void;
   openPermissions: () => void;
   openSchedule: () => void;
 }): React.JSX.Element {
@@ -254,6 +256,7 @@ export default function DashboardScreen({
         <Button title="Refresh status" disabled={busy} onPress={refreshNow} />
         <Button title="Accessibility access" onPress={openPermissions} />
         <Button title="Apps and schedule" onPress={openSchedule} />
+        <Button title="History" onPress={openHistory} />
       </ScrollView>
     </SafeAreaView>
   );

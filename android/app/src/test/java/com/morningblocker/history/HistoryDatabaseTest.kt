@@ -2,6 +2,7 @@ package com.morningblocker.history
 
 import android.app.Application
 import android.database.sqlite.SQLiteDatabase
+import com.facebook.react.bridge.JavaOnlyMap
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -55,6 +56,60 @@ class HistoryDatabaseTest {
             assertNull(remaining.next)
             expectFailure<IllegalArgumentException> { history.recent(0) }
             expectFailure<IllegalArgumentException> { history.recent(51) }
+        }
+    }
+
+    @Test
+    fun historyBridgeKeepsTiesInOrderAndBoundsEachPage() = runBlocking {
+        withHistory { history ->
+            val entries = (1..54).map { index ->
+                HistoryEvent(
+                    "attempt:" + index.toString().padStart(2, '0'),
+                    HistoryEventType.APP_ENTRY_ATTEMPT,
+                    "2026-12-22",
+                    100,
+                    200,
+                    "com.instagram.android",
+                )
+            }
+            entries.forEach { history.append(it) }
+            val access = HistoryReadAccess(history)
+            val first = access.read(50.0, null)
+            val events = first["events"] as List<*>
+            assertEquals(50, events.size)
+            assertEquals(
+                mapOf(
+                    "eventId" to "attempt:54", "type" to "APP_ENTRY_ATTEMPT",
+                    "sessionId" to "2026-12-22", "occurredAtEpochMillis" to 100.0,
+                    "observedAtEpochMillis" to 200.0, "packageName" to "com.instagram.android",
+                    "appLabel" to "Instagram",
+                ),
+                events.first(),
+            )
+            assertEquals(mapOf("occurredAtEpochMillis" to 100.0, "eventId" to "attempt:05"), first["next"])
+            val next = access.read(50.0, JavaOnlyMap.of("occurredAtEpochMillis", 100.0, "eventId", "attempt:05"))
+            assertEquals(listOf("attempt:04", "attempt:03", "attempt:02", "attempt:01"),
+                (next["events"] as List<*>).map { (it as Map<*, *>)["eventId"] })
+            assertNull(next["next"])
+        }
+    }
+
+    @Test
+    fun historyBridgeRejectsInvalidInputAndPropagatesRoomReadFailures() = runBlocking {
+        withHistory { history ->
+            val access = HistoryReadAccess(history)
+            assertEquals(mapOf("events" to emptyList<Any>(), "next" to null), access.read(20.0, null))
+            expectFailure<IllegalArgumentException> { access.read(0.0, null) }
+            expectFailure<IllegalArgumentException> { access.read(51.0, null) }
+            expectFailure<IllegalArgumentException> { access.read(5.5, null) }
+            expectFailure<IllegalArgumentException> { access.read(1.0, JavaOnlyMap.of("eventId", "partial")) }
+            expectFailure<IllegalArgumentException> {
+                access.read(1.0, JavaOnlyMap.of("occurredAtEpochMillis", Double.NaN, "eventId", "bad"))
+            }
+        }
+        setDatabaseVersion(2)
+        withHistory { history ->
+            expectFailure<IllegalStateException> { HistoryReadAccess(history).read(20.0, null) }
         }
     }
 
