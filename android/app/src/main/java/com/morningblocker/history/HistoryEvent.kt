@@ -14,6 +14,8 @@ internal enum class HistoryEventType {
     EMERGENCY_COMPLETED,
     EMERGENCY_CANCELLED,
     PERMISSION_INTERRUPTED,
+    PERMISSION_DISABLED,
+    PERMISSION_RECOVERED,
 }
 
 @Entity(
@@ -42,7 +44,11 @@ internal data class HistoryEvent(
             packageName: String? = null,
         ): HistoryEvent {
             require(type != HistoryEventType.SESSION_STARTED && type != HistoryEventType.SESSION_COMPLETED)
-            require(sessionId != null || type == HistoryEventType.PERMISSION_INTERRUPTED)
+            require(sessionId != null || type in setOf(
+                HistoryEventType.PERMISSION_INTERRUPTED,
+                HistoryEventType.PERMISSION_DISABLED,
+                HistoryEventType.PERMISSION_RECOVERED,
+            ))
             require(type != HistoryEventType.APP_ENTRY_ATTEMPT || !packageName.isNullOrBlank())
             return HistoryEvent("observation:${UUID.randomUUID()}", type, sessionId, observedAt, observedAt, packageName)
         }

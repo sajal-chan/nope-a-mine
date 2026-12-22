@@ -244,7 +244,7 @@ class TrustedEmergencyCoordinator internal constructor(
         val remaining = session?.let { Duration.between(local, it.window.endsAt).toMillis() } ?: 0L
         val clock = requireNotNull(monotonic)
         lastEnforcementSample = EmergencyEnforcementSnapshot(session, null, clock, remaining, enforcementVersion())
-        return EmergencySample(session?.identity, clock, remaining)
+        return EmergencySample(session?.identity, clock, remaining, reading.instant.toEpochMilli())
     }
 
 }

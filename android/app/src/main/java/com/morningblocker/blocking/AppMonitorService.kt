@@ -19,6 +19,7 @@ import com.morningblocker.emergency.trustedEmergencyCoordinator
 import com.morningblocker.emergency.witnessSessionExit
 import com.morningblocker.history.HistoryEntryTracker
 import com.morningblocker.history.HistoryEvent
+import com.morningblocker.history.PermissionObservation
 import com.morningblocker.history.reportHistoryFailure
 import com.morningblocker.scheduling.AndroidSessionClock
 import com.morningblocker.scheduling.ClockReading
@@ -71,8 +72,11 @@ open class AppMonitorService : AccessibilityService() {
         nextRecoveryDelay = 0
         foregroundFailure = null
         serviceError = null
-        EnforcementStatus.connected = true
-        EnforcementStatus.error = null
+        synchronized(EnforcementStatus) {
+            EnforcementStatus.connected = true
+            EnforcementStatus.error = null
+            recordPermissionObservation(PermissionObservation.CONNECTED)
+        }
         Log.i("MorningBlocker", "Accessibility service connected")
         refreshForeground()
     }
@@ -389,13 +393,33 @@ open class AppMonitorService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
-        cleanUp()
+        disconnect()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        cleanUp()
+        disconnect()
         super.onDestroy()
+    }
+
+    internal open fun recordPermissionObservation(observation: PermissionObservation) {
+        recordAccessibilityObservation(this, observation)
+    }
+
+    private fun disconnect() {
+        val wasConnected = scope != null
+        cleanUp()
+        if (!wasConnected) return
+        synchronized(EnforcementStatus) {
+            EnforcementStatus.connected = false
+            val observed = try {
+                observedAccessibility(this)
+            } catch (error: RuntimeException) {
+                reportHistoryFailure("Reading accessibility state after disconnect", error)
+                PermissionObservation.DISCONNECTED
+            }
+            recordPermissionObservation(observed)
+        }
     }
 
     private fun cleanUp() {
@@ -411,6 +435,5 @@ open class AppMonitorService : AccessibilityService() {
         rememberedGrant = null
         historyEntries.reset()
         EnforcementStatus.blocking = false
-        EnforcementStatus.connected = false
     }
 }

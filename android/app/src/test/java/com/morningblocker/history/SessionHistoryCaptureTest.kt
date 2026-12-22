@@ -1,9 +1,12 @@
 package com.morningblocker.history
 
 import android.app.Application
+import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.morningblocker.scheduling.ClockReading
 import com.morningblocker.scheduling.MorningSchedule
 import com.morningblocker.storage.BlockingPolicy
@@ -64,6 +67,64 @@ class SessionHistoryCaptureTest {
             repository.activeSessionAt(rolledBack)
             repository.activeSessionAt(recovery)
             assertEquals(events, HistoryJournal(store).pending(10))
+        }
+    }
+
+    @Test
+    fun permissionObservationsSurviveReopenAndUseObservationTimes() = runBlocking {
+        withPolicyStore { store ->
+            val journal = HistoryJournal(store)
+            journal.observePermission(PermissionObservation.CONNECTED, 100)
+            assertTrue(journal.pending(10).isEmpty())
+        }
+        withPolicyStore { store ->
+            val journal = HistoryJournal(store)
+            journal.observePermission(PermissionObservation.DISABLED, 500)
+            journal.observePermission(PermissionObservation.DISABLED, 510)
+            journal.observePermission(PermissionObservation.DISCONNECTED, 600)
+        }
+        withPolicyStore { store ->
+            val journal = HistoryJournal(store)
+            journal.observePermission(PermissionObservation.CONNECTED, 700)
+            journal.observePermission(PermissionObservation.CONNECTED, 710)
+            val events = journal.pending(10)
+            assertEquals(
+                setOf(HistoryEventType.PERMISSION_DISABLED, HistoryEventType.PERMISSION_INTERRUPTED, HistoryEventType.PERMISSION_RECOVERED),
+                events.map { it.type }.toSet(),
+            )
+            assertEquals(3, events.size)
+            assertEquals(setOf(500L, 600L, 700L), events.map { it.observedAtEpochMillis }.toSet())
+            assertTrue(events.all { it.occurredAtEpochMillis == it.observedAtEpochMillis && it.sessionId == null })
+        }
+    }
+
+    @Test
+    fun accessibilityHistoryBeforeSetupAllowsFirstScheduleToBeSaved() = runBlocking {
+        val whenConfigured = reading("2026-11-02T07:00:00Z")
+        withPolicyStore { store ->
+            HistoryJournal(store).observePermission(PermissionObservation.DISABLED, 500)
+        }
+        withPolicyStore { store ->
+            val repository = PolicyRepository(store)
+            assertNull(repository.load())
+            assertNull(repository.configurationAt(whenConfigured).activeSession)
+            assertNotNull(repository.saveConfiguration(policy, whenConfigured).activeSession)
+            val eventTypes = HistoryJournal(store).pending(10).map { it.type }.toSet()
+            assertEquals(setOf(HistoryEventType.PERMISSION_DISABLED, HistoryEventType.SESSION_STARTED), eventTypes)
+        }
+    }
+
+    @Test
+    fun permissionHistoryDoesNotHidePartialScheduleData() = runBlocking {
+        withPolicyStore { store ->
+            HistoryJournal(store).observePermission(PermissionObservation.DISABLED, 500)
+            store.edit { it[stringPreferencesKey("schedule_start")] = "06:00" }
+            try {
+                PolicyRepository(store).load()
+                fail("Expected incomplete schedule data to be rejected")
+            } catch (error: CorruptionException) {
+                assertEquals("Missing policy schema", error.cause?.message)
+            }
         }
     }
 

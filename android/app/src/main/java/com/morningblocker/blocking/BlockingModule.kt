@@ -1,6 +1,5 @@
 package com.morningblocker.blocking
 
-import android.content.ComponentName
 import android.content.Intent
 import android.provider.Settings
 import com.facebook.react.bridge.Arguments
@@ -14,6 +13,7 @@ import com.morningblocker.emergency.trustedEmergencyCoordinator
 import com.morningblocker.emergency.RuntimeCommand
 import com.morningblocker.emergency.EnforcementUnavailableException
 import com.morningblocker.emergency.InvalidEmergencyTransitionException
+import com.morningblocker.history.PermissionObservation
 import kotlinx.coroutines.*
 
 class BlockingModule(context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
@@ -59,18 +59,19 @@ class BlockingModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     }
 
     private fun runtimeAvailability(): Pair<Boolean, String?> {
-        if (!accessibilityEnabled()) return false to "Accessibility service disabled"
-        if (!EnforcementStatus.connected) return false to "Accessibility service disconnected"
+        when (readAccessibility()) {
+            PermissionObservation.DISABLED -> return false to "Accessibility service disabled"
+            PermissionObservation.DISCONNECTED -> return false to "Accessibility service disconnected"
+            PermissionObservation.CONNECTED -> Unit
+        }
         val error = EnforcementStatus.error
         return if (error == null) true to null else false to error
     }
 
-    private fun accessibilityEnabled(): Boolean {
-        val resolver = reactApplicationContext.contentResolver
-        val component = ComponentName(reactApplicationContext, AppMonitorService::class.java)
-        return Settings.Secure.getInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0) == 1 &&
-            Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
-                .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == component }
+    private fun readAccessibility(): PermissionObservation = synchronized(EnforcementStatus) {
+        observedAccessibility(reactApplicationContext).also {
+            recordAccessibilityObservation(reactApplicationContext, it)
+        }
     }
 
     private fun configurationOperation(promise: Promise, operation: suspend () -> Map<String, Any?>) {
@@ -97,11 +98,12 @@ class BlockingModule(context: ReactApplicationContext) : ReactContextBaseJavaMod
     @ReactMethod
     fun getStatus(promise: Promise) {
         try {
-            val enabled = accessibilityEnabled()
+            val observation = readAccessibility()
+            val connected = observation == PermissionObservation.CONNECTED
             promise.resolve(Arguments.createMap().apply {
-                putBoolean("enabled", enabled)
-                putBoolean("connected", enabled && EnforcementStatus.connected)
-                putBoolean("blocking", enabled && EnforcementStatus.connected && EnforcementStatus.blocking)
+                putBoolean("enabled", observation != PermissionObservation.DISABLED)
+                putBoolean("connected", connected)
+                putBoolean("blocking", connected && EnforcementStatus.blocking)
                 putString("error", EnforcementStatus.error)
             })
         } catch (error: RuntimeException) {
